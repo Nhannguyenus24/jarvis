@@ -1,0 +1,266 @@
+import { Microphone, Voice } from "./audio.js";
+import { startReactor } from "./reactor.js";
+
+const $ = (id) => document.getElementById(id);
+const LABELS = {
+  offline: "Offline", idle: "Microphone off", waiting: "Waiting for microphone", ready: "Ready, say “Jarvis”", listening: "Listening",
+  transcribing: "Decoding speech", thinking: "Thinking", speaking: "Speaking",
+};
+let ws, turn = 0, reply = null, busy = false, transcribing = false, hearing = false, capturing = false;
+
+const voice = new Voice(() => {
+  send({ type: "spoken" });
+  refresh();
+});
+const mic = new Microphone(
+  (pcm, ptt) => {
+    capturing = false;
+    if (pcm && ws?.readyState === WebSocket.OPEN) {
+      send({ type: "audio", ptt, speaking: voice.playing });
+      ws.send(pcm);
+      transcribing = true;
+    }
+    refresh();
+  },
+  () => { capturing = true; refresh(); },
+  () => recover(),
+);
+
+function state() {
+  if (ws?.readyState !== WebSocket.OPEN) return "offline";
+  if (capturing) return "listening";
+  if (voice.playing) return "speaking";
+  if (busy) return "thinking";
+  if (transcribing) return "transcribing";
+  if (!hearing) return "idle";
+  return mic.running ? "ready" : "waiting";
+}
+
+function readyHint() {
+  if (hearing && mic.stream && !mic.running) return "Click anywhere to let the browser start listening.";
+  if (hearing && !mic.stream) return "Allow microphone access in the browser to talk to Jarvis.";
+  return "Say “Jarvis”, hold Space to talk, or type below.";
+}
+
+function refresh(hint) {
+  const s = state();
+  document.body.dataset.state = s;
+  $("status").textContent = LABELS[s];
+  if (hint !== undefined) $("hint").textContent = hint;
+}
+
+function send(event) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event));
+}
+
+function line(kind, text) {
+  const log = $("log");
+  const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  const p = document.createElement("p");
+  p.className = kind;
+  p.textContent = text;
+  log.append(p);
+  if (follow) log.scrollTop = log.scrollHeight;
+  return p;
+}
+
+function gauge(name, value, warnHigh = true) {
+  $(name).textContent = `${Math.round(value)}%`;
+  const bar = $(`${name}-bar`);
+  bar.style.width = `${value}%`;
+  bar.classList.toggle("high", warnHigh ? value > 85 : value < 20);
+}
+
+const handlers = {
+  hello(e) {
+    $("engine").textContent = `${e.model} / whisper ${e.stt}`;
+    refresh(readyHint());
+  },
+  stats(e) {
+    gauge("cpu", e.cpu);
+    gauge("memory", e.memory);
+    gauge("disk", e.disk);
+    $("battery-row").hidden = e.battery === null;
+    if (e.battery !== null) {
+      gauge("battery", e.battery, false);
+      if (e.charging) $("battery").textContent += " +";
+    }
+  },
+  user(e) {
+    voice.stop();
+    turn = e.turn;
+    reply = null;
+    busy = true;
+    transcribing = false;
+    line("user", e.text);
+    refresh("");
+  },
+  token(e) {
+    reply ??= line("jarvis", "");
+    const log = $("log");
+    const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+    reply.textContent += e.text;
+    if (follow) log.scrollTop = log.scrollHeight;
+  },
+  reply(e) { line("jarvis", e.text); },
+  notice(e) { line("notice", e.text); },
+  tool(e) {
+    if (e.status === "running") {
+      const li = document.createElement("li");
+      li.className = "running";
+      li.append(e.name, document.createElement("small"));
+      li.lastChild.textContent = Object.values(e.args).join(", ");
+      $("actions").prepend(li);
+      while ($("actions").children.length > 20) $("actions").lastChild.remove();
+      reply = null;
+    } else {
+      const li = $("actions").firstChild;
+      li.className = e.status;
+      li.lastChild.textContent = e.result.slice(0, 160);
+    }
+  },
+  speech(e) { voice.enqueue(e); refresh(); },
+  done() { busy = false; refresh(); },
+  ignored(e) {
+    transcribing = false;
+    refresh(e.text ? `Heard “${e.text}”. Start with “Jarvis” to address me.` : "");
+  },
+  error(e) {
+    transcribing = false;
+    line("error", e.text);
+    refresh();
+  },
+};
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onmessage = ({ data }) => {
+    const e = JSON.parse(data);
+    if (e.turn !== undefined && e.turn < turn) return; // left over from an interrupted turn
+    handlers[e.type]?.(e);
+  };
+  ws.onclose = () => {
+    busy = transcribing = false;
+    turn = 0;
+    refresh("Connection lost. Retrying.");
+    setTimeout(connect, 2000);
+  };
+}
+
+function micError(e) {
+  line("error", e.name === "NotAllowedError"
+    ? "Microphone access was denied. Allow it in the browser's site settings."
+    : `Microphone unavailable: ${e.message}`);
+}
+
+async function setListening(on) {
+  hearing = on;
+  $("mic").setAttribute("aria-pressed", on);
+  $("mic").textContent = on ? "Stop listening" : "Start listening";
+  try {
+    if (on) await mic.open();
+    else await mic.close();
+  } catch (e) {
+    micError(e);
+    return on && setListening(false);
+  }
+  mic.handsFree = hearing;
+  if (!hearing) capturing = false;
+  refresh(readyHint());
+}
+
+$("mic").onclick = () => {
+  voice.unlock();
+  localStorage.setItem("jarvis.listen", hearing ? "off" : "on");
+  setListening(!hearing);
+};
+
+// Browsers may hold audio back until the first interaction with the page.
+for (const type of ["pointerdown", "keydown"]) {
+  addEventListener(type, () => {
+    voice.unlock();
+    if (hearing && !mic.running) mic.resume()?.then(() => refresh(readyHint()));
+  }, { capture: true });
+}
+
+// Pick the microphone up again after it was unplugged or the computer slept.
+let recovering = false;
+async function recover() {
+  if (!hearing || recovering) return;
+  recovering = true;
+  await mic.close();
+  capturing = false;
+  refresh("Microphone lost. Reconnecting.");
+  while (hearing) {
+    try {
+      await mic.open();
+      refresh("");
+      break;
+    } catch {
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+  recovering = false;
+}
+
+$("form").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("input").value.trim();
+  if (!text || ws?.readyState !== WebSocket.OPEN) return;
+  voice.unlock();
+  send({ type: "text", text });
+  $("input").value = "";
+};
+
+function interrupt() {
+  voice.stop();
+  send({ type: "cancel" });
+  refresh();
+}
+$("stop").onclick = interrupt;
+$("reset").onclick = () => {
+  interrupt();
+  send({ type: "reset" });
+  $("log").replaceChildren();
+  $("actions").replaceChildren();
+};
+
+let spaceDown = false;
+const typing = (el) => el.closest("input, button");
+async function releaseSpace() {
+  if (!spaceDown) return;
+  spaceDown = false;
+  mic.release();
+  capturing = false;
+  if (!hearing) await mic.close();
+  refresh();
+}
+addEventListener("keydown", async (e) => {
+  if (e.code === "Escape") return interrupt();
+  if (e.code !== "Space" || typing(e.target)) return;
+  e.preventDefault();
+  if (e.repeat || spaceDown) return;
+  spaceDown = true;
+  voice.unlock();
+  voice.stop();
+  try {
+    await mic.open();
+  } catch (err) {
+    spaceDown = false;
+    return micError(err);
+  }
+  if (!spaceDown) return; // released while the permission prompt was open
+  mic.hold();
+  capturing = true;
+  refresh();
+});
+addEventListener("keyup", (e) => { if (e.code === "Space") releaseSpace(); });
+addEventListener("blur", releaseSpace);
+
+const tick = () => { $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false }); };
+tick();
+setInterval(tick, 1000);
+startReactor($("reactor"), state, () => Math.max(mic.level, voice.level));
+refresh();
+connect();
+if (localStorage.getItem("jarvis.listen") !== "off") setListening(true);

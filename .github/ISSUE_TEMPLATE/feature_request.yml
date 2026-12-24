@@ -1,0 +1,11 @@
+name: Feature request / Đề xuất tính năng
+description: Suggest a tool or an improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What would you like Jarvis to do? / Bạn muốn Jarvis làm gì?
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: Example of what you would say / Ví dụ câu lệnh

@@ -1,0 +1,249 @@
+"""Local web server: serves the HUD and runs one voice session per WebSocket."""
+
+import asyncio
+import base64
+import contextlib
+import json
+import logging
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .agent import Agent
+from .config import Config
+from .llm import LLMError, Ollama
+from .stt import SAMPLE_RATE, SpeechModelMissing, Transcriber
+from .tools import Memory, Toolbox, system_stats
+from .tts import SentenceSplitter, Speaker, detect_language, speakable
+from .wake import extract_command
+
+log = logging.getLogger("jarvis")
+WEB = Path(__file__).parent / "web"
+MAX_AUDIO = SAMPLE_RATE * 2 * 60  # one minute
+
+
+class Services:
+    def __init__(self, config: Config, llm=None, stt=None, speaker=None):
+        self.config = config
+        self.llm = llm or Ollama(config.ollama_url, config.model, config.think, config.num_ctx)
+        self.stt = stt or Transcriber(config.stt_model, config.stt_device, config.language_list)
+        self.speaker = speaker or Speaker(config.tts, config.voice_vi, config.voice_en, config.speech_rate)
+        self.sessions: set[Session] = set()
+        self.tools = Toolbox(Memory(config.data_path / "memory.json"), self.notify)
+
+    async def notify(self, message: str) -> None:
+        for session in list(self.sessions):
+            await session.say(message, "notice")
+
+    async def warm_up(self) -> None:
+        for name, job in (("Qwen", self.llm.warm_up()), ("Whisper", asyncio.to_thread(self.stt.load))):
+            try:
+                await job
+                log.info("%s ready", name)
+            except Exception as e:
+                log.warning("%s not ready: %s", name, e)
+
+
+class Session:
+    def __init__(self, ws: WebSocket, services: Services):
+        self.ws, self.s = ws, services
+        self.agent = Agent(services.config, services.llm, services.tools)
+        self.turn = 0
+        self.task: asyncio.Task | None = None
+        self.awake_until = 0.0
+        self.background: set[asyncio.Task] = set()
+        self._send_lock = asyncio.Lock()
+
+    async def send(self, event: dict) -> None:
+        async with self._send_lock:
+            with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                await self.ws.send_json(event)
+
+    def spawn(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        self.background.add(task)
+        task.add_done_callback(self.background.discard)
+
+    def stay_awake(self) -> None:
+        self.awake_until = time.monotonic() + self.s.config.awake_seconds
+
+    async def cancel(self) -> None:
+        if self.task and not self.task.done():
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+
+    async def _speak(self, text: str, turn: int) -> None:
+        clean = speakable(text)
+        if not clean or self.s.speaker.backend == "off":
+            return
+        language = detect_language(clean)
+        wav = await self.s.speaker.synthesize(clean, language)
+        event = {"type": "speech", "turn": turn, "text": clean, "language": language}
+        if wav:
+            event["wav"] = base64.b64encode(wav).decode()
+        await self.send(event)
+
+    async def say(self, text: str, kind: str = "reply") -> None:
+        """Speak a fixed line without involving the model."""
+        await self.send({"type": kind, "turn": self.turn, "text": text})
+        await self._speak(text, self.turn)
+
+    async def hear(self, pcm: bytes, push_to_talk: bool, while_speaking: bool) -> None:
+        await self.send({"type": "state", "state": "transcribing"})
+        # Judge the follow-up window by when the user spoke, not when Whisper finished.
+        awake = time.monotonic() < self.awake_until and not while_speaking
+        try:
+            text, _ = await asyncio.to_thread(self.s.stt.transcribe, pcm)
+        except Exception as e:
+            if not isinstance(e, SpeechModelMissing):
+                log.exception("Transcription failed")
+            await self.send({"type": "error", "text": str(e)})
+            return
+        command = extract_command(text) if text else None
+        if command is None and text and (push_to_talk or awake):
+            command = text
+        if command is None:
+            await self.send({"type": "ignored", "text": text})
+            return
+        if command == "":
+            await self.cancel()
+            self.turn += 1
+            await self.send({"type": "user", "turn": self.turn, "text": text})
+            vi = self.s.config.language_list[:1] == ["vi"]
+            await self.say(f"Vâng, thưa {self.s.config.address_vi}?" if vi else f"At your service, {self.s.config.address}.")
+            self.stay_awake()
+            await self.send({"type": "done", "turn": self.turn})
+            return
+        await self.start(command)
+
+    async def start(self, text: str) -> None:
+        await self.cancel()
+        self.turn += 1
+        self.task = asyncio.create_task(self._respond(text, self.turn))
+
+    async def _respond(self, text: str, turn: int) -> None:
+        await self.send({"type": "user", "turn": turn, "text": text})
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        splitter = SentenceSplitter()
+
+        async def speak_in_order():
+            while (sentence := await queue.get()) is not None:
+                await self._speak(sentence, turn)
+
+        async def emit(event: dict):
+            await self.send(event | {"turn": turn})
+            if event["type"] == "token":
+                for sentence in splitter.feed(event["text"]):
+                    queue.put_nowait(sentence)
+            elif event["type"] == "tool" and (rest := splitter.flush()):
+                queue.put_nowait(rest)
+
+        speech = asyncio.create_task(speak_in_order())
+        try:
+            await self.agent.respond(text, emit)
+            if rest := splitter.flush():
+                queue.put_nowait(rest)
+            queue.put_nowait(None)
+            await speech
+        except LLMError as e:
+            await self.send({"type": "error", "text": str(e)})
+        except Exception as e:
+            log.exception("Turn failed")
+            await self.send({"type": "error", "text": f"{type(e).__name__}: {e}"})
+        finally:
+            speech.cancel()
+        self.stay_awake()
+        await self.send({"type": "done", "turn": turn})
+
+    async def telemetry(self) -> None:
+        while True:
+            await self.send({"type": "stats", **system_stats()})
+            await asyncio.sleep(2)
+
+    async def run(self) -> None:
+        self.spawn(self.telemetry())
+        await self.send({"type": "hello", "model": self.s.config.model, "stt": self.s.config.stt_model,
+                         "tts": self.s.speaker.backend, "tools": [t["function"]["name"] for t in self.s.tools.schemas],
+                         "sample_rate": SAMPLE_RATE})
+        meta: dict = {}
+        while True:
+            message = await self.ws.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+            if (pcm := message.get("bytes")) is not None:
+                if len(pcm) <= MAX_AUDIO:
+                    self.spawn(self.hear(pcm, bool(meta.get("ptt")), bool(meta.get("speaking"))))
+                meta = {}
+                continue
+            try:
+                event = json.loads(message.get("text") or "")
+                kind = event["type"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            if kind == "audio":  # describes the binary frame that follows
+                meta = event
+            elif kind == "text" and str(event.get("text", "")).strip():
+                await self.start(str(event["text"]).strip()[:4000])
+            elif kind == "spoken":  # playback ended: the follow-up window starts now
+                self.stay_awake()
+            elif kind == "cancel":
+                await self.cancel()
+                self.turn += 1
+                await self.send({"type": "done", "turn": self.turn})
+            elif kind == "reset":
+                await self.cancel()
+                self.agent.history.clear()
+
+    async def close(self) -> None:
+        for task in self.background:
+            task.cancel()
+        await self.cancel()
+
+
+def same_origin(ws: WebSocket) -> bool:
+    """Any website can open a WebSocket to localhost; only our own page may use it."""
+    origin = ws.headers.get("origin")
+    return origin is None or urlparse(origin).netloc == ws.headers.get("host")
+
+
+def create_app(config: Config, services: Services | None = None, warm_up: bool = True) -> FastAPI:
+    services = services or Services(config)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_):
+        task = asyncio.create_task(services.warm_up()) if warm_up else None
+        yield
+        if task:
+            task.cancel()
+
+    app = FastAPI(title="Jarvis", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    # Blocks DNS rebinding: a hostile domain pointed at 127.0.0.1 has the wrong Host.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", config.host])
+
+    @app.middleware("http")
+    async def revalidate(request, call_next):
+        """Otherwise browsers keep running the old interface after an update."""
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    @app.websocket("/ws")
+    async def websocket(ws: WebSocket):
+        if not same_origin(ws):
+            await ws.close(code=1008)
+            return
+        await ws.accept()
+        session = Session(ws, services)
+        services.sessions.add(session)
+        try:
+            await session.run()
+        finally:
+            services.sessions.discard(session)
+            await session.close()
+
+    app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
+    return app

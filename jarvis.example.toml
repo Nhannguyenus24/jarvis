@@ -1,0 +1,23 @@
+# Copy to jarvis.toml and edit. Every key can also be set as an environment
+# variable: JARVIS_MODEL, JARVIS_STT_MODEL, JARVIS_PORT, ...
+
+model = "qwen3:8b"                       # any Ollama model with tool support
+ollama_url = "http://127.0.0.1:11434"
+think = false                            # true = smarter but much slower replies
+num_ctx = 8192
+
+stt_model = "small"                      # base | small | medium | large-v3-turbo
+stt_device = "auto"                      # auto | cpu | cuda
+languages = "vi,en"                      # languages Jarvis listens for
+
+tts = "auto"                             # auto | say (macOS) | browser | off
+voice_vi = "Linh"
+voice_en = "Daniel"
+speech_rate = 190
+
+address = "sir"                          # how Jarvis addresses you in English
+address_vi = "ngài"                      # ... and in Vietnamese
+awake_seconds = 20                       # follow-up window without the wake word
+
+host = "127.0.0.1"
+port = 8765

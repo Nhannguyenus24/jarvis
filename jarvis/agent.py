@@ -1,0 +1,133 @@
+"""Conversation state and the think -> call tools -> answer loop."""
+
+import re
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+
+from .config import Config
+from .llm import Ollama
+from .tools import Toolbox, system_stats
+from .tts import detect_language
+
+MAX_ROUNDS = 6
+MAX_HISTORY = 40
+
+PROMPT = """You are Jarvis, a personal AI assistant running entirely on the user's own computer.
+Personality: a composed, impeccably polite British butler with dry, understated wit. Loyal, precise, quietly confident. At most one light quip per reply, and none when the matter is serious.
+
+Rules:
+- Your replies are spoken aloud. Answer in one to three short sentences, in plain prose: no markdown, lists, emoji or URLs. Go longer only when asked.
+- Reply only in the language named in the latest [bracketed note], in natural, native phrasing, and use the form of address given there at most once.
+- For the time, battery, CPU, memory or disk, answer from the [bracketed note] at the start of the latest user message. They are measured automatically, not typed by the user; ignore older ones, and do not mention them unless asked.
+- For weather and for any action, call the matching tool. Never invent facts or results.
+- Stop once the question is answered. Do not close with offers such as "Anything else?".
+- Only say an action was done after its tool succeeded. If a tool returns an error, say so plainly.
+- User messages come from speech recognition; read through obvious mishearings, and ask when the meaning is truly unclear.
+
+{memory}"""
+
+# Requests that need a tool. Broad on purpose: a false match only costs a little time.
+_ACTION = re.compile(
+    r"\b(open|launch|start|set|remind|remember|forget|search|look up|google|volume|timer|weather"
+    r"|mở|bật|khởi động|đặt|hẹn|nhắc|nhớ|ghi nhớ|quên|tìm|tra|âm lượng|chỉnh|thời tiết)\b",
+    re.IGNORECASE,
+)
+
+Emit = Callable[[dict], Awaitable[None]]
+
+
+def readings(reply_in: str) -> str:
+    """Live facts and the reply language, attached to each user message.
+
+    Not a tool, because small models tend to make up a battery level instead of
+    looking it up. Not in the system prompt, because changing the start of the
+    conversation makes Ollama re-read all of it, which costs seconds per reply.
+    """
+    stats = system_stats()
+    parts = [
+        datetime.now().strftime("time %H:%M, %A %d %B %Y"),
+        f"CPU {stats['cpu']:.0f}% in use",
+        f"memory (RAM) {100 - stats['memory']:.0f}% free",
+        f"disk {100 - stats['disk']:.0f}% free",
+    ]
+    if stats["battery"] is not None:
+        parts.append(f"battery (pin) {stats['battery']}% {'plugged in' if stats['charging'] else 'on battery power'}")
+    return f"[{'; '.join(parts)}. {reply_in}]"
+
+
+class Agent:
+    def __init__(self, config: Config, llm: Ollama, tools: Toolbox):
+        self.config, self.llm, self.tools = config, llm, tools
+        self.history: list[dict] = []
+
+    def _system(self) -> dict:
+        facts = self.tools.memory.facts
+        memory = "Facts the user asked you to remember:\n" + "\n".join(f"- {f}" for f in facts) if facts else ""
+        return {"role": "system", "content": PROMPT.format(memory=memory)}
+
+    def _reply_in(self, text: str) -> str:
+        if detect_language(text) == "vi":
+            return f'Reply in Vietnamese, calling the user "{self.config.address_vi}"'
+        return f'Reply in English, calling the user "{self.config.address}"'
+
+    def _trim(self) -> None:
+        """Drop whole turns, so a tool result never loses its call. Halving the history
+        at once, rather than a turn at a time, keeps Ollama's prompt cache useful."""
+        if len(self.history) > MAX_HISTORY:
+            starts = [i for i, m in enumerate(self.history) if m["role"] == "user"]
+            keep = next((i for i in starts if i >= len(self.history) - MAX_HISTORY // 2), starts[-1])
+            del self.history[:keep]
+
+    async def respond(self, text: str, emit: Emit) -> str:
+        """Answer one message, emitting token and tool events along the way.
+
+        Small models sometimes announce "Safari is open, sir" without calling
+        anything. So a request that looks like an action has its first reply held
+        back; if it used no tool, the reply is discarded and retried with thinking on.
+        """
+        self._trim()
+        turn: list[dict] = [{"role": "user", "content": f"{readings(self._reply_in(text))}\n{text}"}]
+        partial = ""
+        completed = False
+        verify = bool(_ACTION.search(text))
+        think = False
+        try:
+            for round_no in range(MAX_ROUNDS):
+                partial, calls = "", []
+                # On the last round tools are withheld, which forces an answer.
+                tools = self.tools.schemas if round_no < MAX_ROUNDS - 1 else []
+                async for chunk in self.llm.chat([self._system(), *self.history, *turn], tools, think):
+                    if token := chunk.get("content"):
+                        partial += token
+                        if not verify:
+                            await emit({"type": "token", "text": token})
+                    calls += chunk.get("tool_calls") or []
+                if verify:
+                    verify = False
+                    if not calls and not think:
+                        think = verify = True
+                        partial = ""
+                        continue
+                    if partial:
+                        await emit({"type": "token", "text": partial})
+                think = False
+                message = {"role": "assistant", "content": partial}
+                if not calls:
+                    turn.append(message)
+                    break
+                turn.append(message | {"tool_calls": calls})
+                for call in calls:
+                    fn = call["function"]
+                    name, args = fn["name"], fn.get("arguments") or {}
+                    await emit({"type": "tool", "name": name, "args": args, "status": "running"})
+                    result = await self.tools.call(name, args)
+                    await emit({"type": "tool", "name": name, "result": result,
+                                "status": "error" if result.startswith("Error") else "ok"})
+                    turn.append({"role": "tool", "tool_name": name, "content": result})
+            completed = True
+        finally:
+            if not completed:
+                # Interrupted or failed: keep what was said, not half-finished tool calls.
+                turn = [turn[0], {"role": "assistant", "content": partial or "(interrupted)"}]
+            self.history += turn
+        return partial

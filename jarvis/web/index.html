@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>J.A.R.V.I.S.</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='12' fill='none' stroke='%2358d8ff' stroke-width='4'/><circle cx='16' cy='16' r='4' fill='%2358d8ff'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-state="offline">
+  <header>
+    <h1>J.A.R.V.I.S.</h1>
+    <p id="engine">connecting</p>
+    <time id="clock"></time>
+  </header>
+
+  <main>
+    <section class="panel" id="systems" aria-label="Systems">
+      <h2>Systems</h2>
+      <div class="gauge"><span>CPU</span><b id="cpu">--</b><i><em id="cpu-bar"></em></i></div>
+      <div class="gauge"><span>Memory</span><b id="memory">--</b><i><em id="memory-bar"></em></i></div>
+      <div class="gauge"><span>Disk</span><b id="disk">--</b><i><em id="disk-bar"></em></i></div>
+      <div class="gauge" id="battery-row"><span>Battery</span><b id="battery">--</b><i><em id="battery-bar"></em></i></div>
+      <h2>Actions</h2>
+      <ol id="actions"></ol>
+    </section>
+
+    <section id="core">
+      <canvas id="reactor" aria-hidden="true"></canvas>
+      <p id="status" role="status">Offline</p>
+      <p id="hint"></p>
+    </section>
+
+    <section class="panel" id="dialogue" aria-label="Conversation">
+      <h2>Conversation <button id="reset" type="button">Clear</button></h2>
+      <div id="log" role="log" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <footer>
+    <button id="mic" type="button" aria-pressed="false">Start listening</button>
+    <form id="form">
+      <input id="input" autocomplete="off" maxlength="4000" aria-label="Message" placeholder="Type a command, or hold Space to talk">
+      <button type="submit">Send</button>
+    </form>
+    <button id="stop" type="button">Stop</button>
+  </footer>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

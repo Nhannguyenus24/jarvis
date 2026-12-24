@@ -1,0 +1,19 @@
+name: Bug report / Báo lỗi
+description: Something does not work
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened? / Chuyện gì đã xảy ra?
+      description: What you said or did, what you expected, and what Jarvis did instead.
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: Output of `jarvis doctor` and any errors in the terminal
+      description: Remove personal information first. / Hãy xóa thông tin cá nhân trước khi dán.
+      render: text
+  - type: input
+    attributes:
+      label: System
+      placeholder: macOS 27, M3, Chrome 159, qwen3:8b, whisper small
+    validations: { required: true }
