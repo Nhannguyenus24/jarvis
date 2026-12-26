@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/Nhannguyenus24/jarvis/actions/workflows/ci.yml/badge.svg)](https://github.com/Nhannguyenus24/jarvis/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Trợ lý giọng nói mã nguồn mở theo phong cách trợ lý của Tony Stark, chạy trên chính máy bạn: **Whisper** nghe, **Qwen 8B** suy nghĩ và gọi công cụ, rồi Jarvis trả lời bằng giọng nói. Hiểu tiếng Việt và tiếng Anh.
+Trợ lý giọng nói mã nguồn mở theo phong cách trợ lý của Tony Stark, chạy trên chính máy bạn: **Whisper** nghe, **Qwen 8B** suy nghĩ và gọi công cụ, rồi Jarvis trả lời bằng giọng nói. Hiểu tiếng Việt và tiếng Anh, trả lời bằng tiếng Anh với giọng nam Anh.
 
-*An open-source, local voice assistant in the spirit of Iron Man's J.A.R.V.I.S.: Whisper listens, Qwen 8B thinks and calls tools, and it talks back. Speaks Vietnamese and English.*
+*An open-source, local voice assistant in the spirit of Iron Man's J.A.R.V.I.S.: Whisper listens, Qwen 8B thinks and calls tools, and it talks back. Understands Vietnamese and English, and replies in English with a British male voice.*
 
 ![Giao diện Jarvis đang nói](docs/hud.png)
 
@@ -26,6 +26,8 @@ python3 -m venv .venv
 .venv/bin/jarvis           # mở http://localhost:8765
 ```
 
+**Tiếng Anh tốt hơn (nên dùng trên Mac Apple Silicon):** cài `pip install -e '.[english]'` rồi chạy lại `jarvis setup` (thêm khoảng 2,8 GB). Jarvis sẽ dùng Parakeet v2 để nghe, nhanh hơn nhiều nhưng **chỉ hiểu tiếng Anh**, và giọng nam Anh của Kokoro. Muốn nghe tiếng Việt lại, đặt `stt_model = "small"`. Kokoro kéo theo phonemizer và eSpeak NG theo giấy phép GPL.
+
 `jarvis doctor` kiểm tra xem còn thiếu gì.
 
 ## Sử dụng
@@ -41,7 +43,33 @@ Nên dùng Chrome, Edge hoặc Safari. Firefox có thể không mở được mi
 
 ## Công cụ
 
-`get_weather`, `set_timer`, `remember`, `forget`, `open_website`, `search_web`; riêng macOS có thêm `open_app`, `set_volume`. Giờ, pin, CPU, bộ nhớ và ổ đĩa được đưa sẵn vào ngữ cảnh mỗi lượt nên không cần công cụ.
+| Nhóm | Jarvis làm được |
+| --- | --- |
+| Hiển thị | Đưa danh sách, bảng, bản nháp, ảnh, nội dung file lên HUD |
+| File | Tìm, liệt kê, đọc, mở, viết ghi chú mới; đổi tên hoặc di chuyển (hỏi trước) |
+| Máy tính (macOS) | Mở và đóng ứng dụng, chụp màn hình, xếp cửa sổ, nhạc, âm lượng, bộ nhớ tạm, chế độ tối, tắt màn hình; bỏ file vào Thùng rác (hỏi trước) |
+| Lệnh shell | Chạy lệnh bất kỳ, **luôn hỏi trước** |
+| Khác | Thời tiết, hẹn giờ, ghi nhớ, mở web, tìm kiếm |
+
+Giờ, pin, CPU, bộ nhớ và ổ đĩa được đưa sẵn vào ngữ cảnh mỗi lượt nên không cần công cụ. Lần đầu dùng một số việc, macOS sẽ hỏi quyền (Screen Recording, Accessibility, Automation) cho ứng dụng đang chạy Jarvis.
+
+### Hành động nhạy cảm
+
+Giọng nói có thể bị nghe nhầm và model nhỏ có thể sai, nên có ba mức:
+
+| Mức | Gồm | Jarvis làm gì |
+| --- | --- | --- |
+| Hỏi | Chạy lệnh, di chuyển, bỏ vào Thùng rác, đọc bộ nhớ tạm, xem file có tên giống mật khẩu hay khóa, mở địa chỉ web sau khi đã đọc nội dung file | Hiện nguyên văn trên HUD, chờ bạn bấm **Approve** |
+| Cảnh báo | Lệnh xóa, ghi đè, dùng mạng, chạy script, cài phần mềm, đổi cài đặt; mở file chạy được; xóa cả thư mục | Khung đỏ nêu rõ rủi ro, nút **Approve** chờ 2 giây mới bấm được |
+| Chặn | `sudo`, xóa thư mục cá nhân hay thư mục chính, xóa ổ đĩa, tắt bảo mật, đọc khóa SSH hay Keychain, tải mã về chạy thẳng, sửa cài đặt của chính Jarvis | Từ chối, không hiện nút duyệt |
+
+- Nói "yes" không được tính là duyệt; sau 60 giây coi như từ chối.
+- Mỗi yêu cầu tối đa 3 lần hỏi. Bạn từ chối một lần thì Jarvis dừng mọi việc nhạy cảm còn lại của yêu cầu đó.
+- Mọi quyết định được ghi vào `~/.jarvis/actions.log` trên máy bạn.
+- Các công cụ file không đọc file ẩn, `~/Library` hay bất cứ thứ gì ngoài thư mục cá nhân.
+- Muốn cấm hẳn lệnh shell: `allow_commands = false`.
+
+Danh sách chặn chỉ là lớp phòng thêm và **không bắt được mọi lệnh nguy hiểm**. Hãy đọc kỹ trước khi bấm Approve.
 
 Thêm công cụ mới trong [`jarvis/tools.py`](jarvis/tools.py):
 
@@ -52,7 +80,7 @@ async def roll_dice(box, sides: int):
     return random.randint(1, sides)
 ```
 
-Jarvis cố ý không có công cụ chạy lệnh shell hay xóa file: giọng nói có thể bị nghe nhầm. Hãy cân nhắc kỹ trước khi thêm.
+Công cụ nhạy cảm phải khai báo `confirm=`, xem `move_file` trong [`jarvis/computer.py`](jarvis/computer.py) và quy tắc trong [`jarvis/guard.py`](jarvis/guard.py).
 
 ## Cấu hình
 
@@ -60,6 +88,7 @@ Chép `jarvis.example.toml` thành `jarvis.toml`, hoặc dùng biến môi trư�
 
 - Nghe tiếng Việt chính xác hơn, đổi lại chậm hơn: `stt_model = "large-v3-turbo"`, rồi chạy lại `jarvis setup`.
 - Đổi model: `model = "..."` với bất kỳ model Ollama nào hỗ trợ gọi công cụ.
+- Trả lời bằng tiếng Việt: đặt `voice_vi = "Linh"` (macOS chỉ có giọng nữ này cho tiếng Việt).
 - Giọng đọc: macOS dùng `say`; hệ điều hành khác dùng giọng của trình duyệt.
 
 ## Hạn chế đã biết
@@ -74,6 +103,7 @@ Chép `jarvis.example.toml` thành `jarvis.toml`, hoặc dùng biến môi trư�
 Âm thanh, hội thoại và ghi nhớ (`~/.jarvis/memory.json`) được xử lý trên máy bạn. Các ngoại lệ:
 
 - `get_weather` gửi tên thành phố tới Open-Meteo.
+- Lệnh shell bạn duyệt có thể gửi dữ liệu đi, tùy lệnh.
 - `search_web` và `open_website` mở trình duyệt của bạn.
 - Khi dùng giọng của trình duyệt, một số giọng được xử lý trên máy chủ của hãng.
 
@@ -88,7 +118,7 @@ Server chỉ nghe ở `127.0.0.1`, từ chối WebSocket từ trang web khác, v
 .venv/bin/pytest
 ```
 
-Bộ phát hiện âm thanh có test riêng: `node --test tests/sound.test.mjs`.
+Bộ phát hiện âm thanh có test riêng: `node --test tests/*.test.mjs`.
 
 Test dùng model giả nên không cần tải gì. Xem [CONTRIBUTING.md](CONTRIBUTING.md) để bắt đầu đóng góp.
 

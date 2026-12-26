@@ -1,5 +1,5 @@
 // The core: concentric rings whose spin and glow follow state and sound level.
-const COLORS = { offline: "255,107,94", thinking: "255,180,84" };
+const COLORS = { offline: "255,107,94", thinking: "255,180,84", approval: "255,180,84" };
 const SPEED = { thinking: 3.2, speaking: 1.4, listening: 1.6, ready: 0.7, transcribing: 2 };
 
 export function startReactor(canvas, getState, getLevel) {

@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: node --test tests/sound.test.mjs
+      - run: node --test tests/*.test.mjs
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 10

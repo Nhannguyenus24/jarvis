@@ -1,11 +1,22 @@
-"""Text to speech. macOS uses the built-in `say` voices; elsewhere the browser speaks."""
+"""Text to speech: Kokoro if installed, else macOS `say`, else the browser speaks."""
 
 import asyncio
+import hashlib
+import importlib.util
+import io
+import logging
 import re
 import shutil
 import sys
 import tempfile
+import threading
+import wave
 from pathlib import Path
+
+import httpx
+import numpy as np
+
+log = logging.getLogger("jarvis")
 
 _VI = re.compile(r"[ăâđêôơưàảãạằắẳẵặầấẩẫậèẻẽẹềếểễệìỉĩịòỏõọồốổỗộờớởỡợùủũụừứửữựỳýỷỹỵ]", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+|\n+")
@@ -49,19 +60,91 @@ class SentenceSplitter:
         return rest
 
 
+KOKORO_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
+KOKORO_FILES = {
+    "kokoro-v1.0.onnx": "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a",
+    "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+}
+
+
+def kokoro_installed(models: Path) -> bool:
+    return bool(importlib.util.find_spec("kokoro_onnx")) and all((models / f).is_file() for f in KOKORO_FILES)
+
+
+def download_kokoro(models: Path) -> None:
+    models.mkdir(parents=True, exist_ok=True)
+    for name, sha in KOKORO_FILES.items():
+        target, part = models / name, models / f"{name}.part"
+        if target.is_file():
+            continue
+        digest = hashlib.sha256()
+        with httpx.stream("GET", KOKORO_URL + name, follow_redirects=True, timeout=60) as r, part.open("wb") as f:
+            r.raise_for_status()
+            for chunk in r.iter_bytes():
+                digest.update(chunk)
+                f.write(chunk)
+        if digest.hexdigest() != sha:
+            part.unlink()
+            raise RuntimeError(f"{name} is damaged or was changed: checksum mismatch")
+        part.replace(target)
+
+
+class Kokoro:
+    def __init__(self, models: Path, voice: str, speed: float):
+        self.models, self.voice, self.speed = models, voice, speed
+        self._model = None
+        self._lock = threading.Lock()
+
+    def load(self) -> None:
+        with self._lock:
+            if self._model is None:
+                from kokoro_onnx import Kokoro as Model
+
+                model = Model(*(str(self.models / f) for f in KOKORO_FILES))
+                if self.voice not in model.get_voices():
+                    raise ValueError(f"Unknown Kokoro voice: {self.voice}")
+                self._model = model
+
+    def synthesize(self, text: str) -> bytes:
+        """English text to WAV. Blocking; run in a thread."""
+        self.load()
+        with self._lock:
+            samples, rate = self._model.create(text, voice=self.voice, speed=self.speed, lang="en-gb")
+        out = io.BytesIO()
+        with wave.open(out, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+        return out.getvalue()
+
+
 class Speaker:
-    def __init__(self, backend: str, voice_vi: str, voice_en: str, rate: int):
+    def __init__(self, backend: str, voice_vi: str, voice_en: str, rate: int, kokoro: Kokoro | None = None):
+        has_say = sys.platform == "darwin" and shutil.which("say")
         if backend == "auto":
-            backend = "say" if sys.platform == "darwin" and shutil.which("say") else "browser"
-        if backend not in ("say", "browser", "off"):
+            backend = "kokoro" if kokoro and kokoro_installed(kokoro.models) else "say" if has_say else "browser"
+        if backend not in ("kokoro", "say", "browser", "off"):
             raise ValueError(f"Unknown tts backend: {backend}")
-        self.backend, self.rate = backend, rate
+        self.backend, self.rate, self.kokoro, self.has_say = backend, rate, kokoro, has_say
         self.voices = {"vi": voice_vi, "en": voice_en}
+
+    def load(self) -> None:
+        if self.backend == "kokoro":
+            self.kokoro.load()
 
     async def synthesize(self, text: str, language: str) -> bytes | None:
         """WAV bytes, or None when the browser should speak (or on failure)."""
-        if self.backend != "say":
-            return None
+        if self.backend == "kokoro" and language == "en":
+            try:
+                return await asyncio.to_thread(self.kokoro.synthesize, text)
+            except Exception as e:
+                log.warning("Kokoro failed, using another voice: %s", e)
+        if self.backend == "say" or (self.backend == "kokoro" and self.has_say):
+            return await self._say(text, language)
+        return None
+
+    async def _say(self, text: str, language: str) -> bytes | None:
         with tempfile.TemporaryDirectory(prefix="jarvis-") as tmp:
             out = Path(tmp) / "speech.wav"
             proc = await asyncio.create_subprocess_exec(

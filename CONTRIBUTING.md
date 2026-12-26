@@ -9,7 +9,7 @@ git clone https://github.com/<you>/jarvis && cd jarvis    # your fork
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 .venv/bin/pytest
-node --test tests/sound.test.mjs
+node --test tests/*.test.mjs
 ```
 
 Test không cần tải model. *The tests need no model downloads.*
@@ -24,7 +24,7 @@ Nhánh `main` được bảo vệ, kể cả với người duy trì: chỉ gộ
 
 ## Lưu ý thiết kế / Design notes
 
-- **Công cụ / Tools** (`jarvis/tools.py`): speech gets misheard and small models make mistakes, so a tool must be harmless when triggered by accident. Shell access, deletion, payments and sending messages are out of scope.
+- **Công cụ / Tools** (`jarvis/tools.py`): speech gets misheard and small models make mistakes, so a tool must be harmless when triggered by accident. Anything hard to undo must declare `confirm=`, so the user approves the exact action on screen. Tools that return outside content belong in `READS_CONTENT`. Payments and sending messages are out of scope.
 - **Lịch sử hội thoại / History** is append-only. Rewriting earlier messages defeats Ollama's prompt cache and adds seconds to every reply.
 - **Từ gọi / Wake word**: when Whisper misspells "Jarvis" for you, add the spelling to `jarvis/wake.py` with a test.
 - **Quyền riêng tư / Privacy**: anything that leaves the computer must be listed in the README.

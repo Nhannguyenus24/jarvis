@@ -1,7 +1,11 @@
-"""Speech to text with faster-whisper."""
+"""Speech to text: Parakeet (English, fast, Apple Silicon) or Whisper (multilingual)."""
 
+import importlib.util
+import platform
 import re
+import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -31,9 +35,14 @@ class SpeechModelMissing(RuntimeError):
     pass
 
 
-class Transcriber:
+def to_float(pcm: bytes) -> np.ndarray:
+    return np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype="<i2").astype(np.float32) / 32768
+
+
+class Whisper:
     def __init__(self, model: str, device: str, languages: list[str]):
         self.model_name, self.device, self.languages = model, device, languages
+        self.label = f"whisper {model}"
         self._model = None
         self._lock = threading.Lock()
 
@@ -61,7 +70,7 @@ class Transcriber:
     def transcribe(self, pcm: bytes) -> tuple[str, str]:
         """16 kHz mono int16 PCM -> (text, language). Blocking; run in a thread."""
         self.load()
-        audio = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype="<i2").astype(np.float32) / 32768
+        audio = to_float(pcm)
         if len(audio) < SAMPLE_RATE // 4:
             return "", ""
         with self._lock:
@@ -106,3 +115,60 @@ class Transcriber:
             condition_on_previous_text=False,
             initial_prompt=" ".join(EXAMPLES),
         )
+
+
+PARAKEET = "mlx-community/parakeet-tdt-0.6b-v2"
+
+
+class Parakeet:
+    """NVIDIA Parakeet v2 through MLX. English only."""
+
+    label = "parakeet v2"
+
+    def __init__(self):
+        self._model = None
+        # MLX ties its GPU stream to a thread, so everything runs on this one.
+        self._thread = ThreadPoolExecutor(1, thread_name_prefix="parakeet")
+
+    def load(self, download: bool = False) -> None:
+        self._thread.submit(self._load, download).result()
+
+    def transcribe(self, pcm: bytes) -> tuple[str, str]:
+        return self._thread.submit(self._transcribe, pcm).result()
+
+    def _load(self, download: bool) -> None:
+        if self._model is not None:
+            return
+        from huggingface_hub import snapshot_download
+        from parakeet_mlx import from_pretrained
+
+        try:
+            path = snapshot_download(
+                PARAKEET, allow_patterns=["config.json", "model.safetensors"], local_files_only=not download)
+            self._model = from_pretrained(path)
+        except Exception as e:
+            if download:
+                raise
+            raise SpeechModelMissing("Parakeet could not be loaded. Run: jarvis setup") from e
+        self._transcribe(bytes(SAMPLE_RATE * 2), force=True)  # compile now, not on the first command
+
+    def _transcribe(self, pcm: bytes, force: bool = False) -> tuple[str, str]:
+        import mlx.core as mx
+        from faster_whisper.vad import get_speech_timestamps
+        from parakeet_mlx.audio import get_logmel
+
+        self._load(download=False)
+        audio = to_float(pcm)
+        # Like any recogniser it may hear words in noise, so require speech first.
+        if not force and (len(audio) < SAMPLE_RATE // 4 or not get_speech_timestamps(audio)):
+            return "", "en"
+        mel = get_logmel(mx.array(audio), self._model.preprocessor_config).astype(mx.bfloat16)
+        return self._model.generate(mel)[0].text.strip(), "en"
+
+
+def create(model: str, device: str, languages: list[str]):
+    """"auto" is Parakeet where it is installed and runs, otherwise Whisper small."""
+    if model == "auto":
+        apple = sys.platform == "darwin" and platform.machine() == "arm64"
+        model = "parakeet" if apple and importlib.util.find_spec("parakeet_mlx") else "small"
+    return Parakeet() if model == "parakeet" else Whisper(model, device, languages)

@@ -26,6 +26,11 @@
     </section>
 
     <section id="core">
+      <div id="approvals" aria-live="assertive"></div>
+      <article id="stage" hidden aria-label="On screen">
+        <h2><span id="stage-title"></span><button id="stage-close" type="button">Close</button></h2>
+        <div id="stage-body" tabindex="0"></div>
+      </article>
       <canvas id="reactor" aria-hidden="true"></canvas>
       <p id="status" role="status">Offline</p>
       <p id="hint"></p>
