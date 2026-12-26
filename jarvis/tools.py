@@ -1,11 +1,15 @@
 """Tools Qwen can call.
 
 Add one by decorating an async function: the docstring becomes the description and
-`params` its JSON schema. Deliberately no shell or file-deletion tool: speech is
-misheard, and an 8B model can be talked into things.
+`params` its JSON schema.
+
+Speech is misheard, small models make mistakes, and a file Jarvis reads may contain
+text that tries to steer it. So anything sensitive declares `confirm`: a function that
+describes the exact action, which the user must approve on screen first. See guard.py.
 """
 
 import asyncio
+import copy
 import json
 import sys
 import time
@@ -17,14 +21,24 @@ from urllib.parse import quote_plus, urlparse
 import httpx
 import psutil
 
+from .guard import ActionLog, Ask, Blocked
+
 REGISTRY: dict[str, tuple[Callable, dict]] = {}
+# Tool name -> (args -> what to approve, or None if this call is harmless)
+CONFIRM: dict[str, Callable[..., Ask | None]] = {}
+ALWAYS_ASK = {"move_file", "trash_file", "run_command", "read_clipboard"}  # pointless without a page to ask on
+MAX_APPROVALS = 3  # per request
+READS_CONTENT = {"show_file", "read_clipboard", "run_command", "find_files", "list_folder"}
 
 
-def tool(params: dict | None = None, optional: tuple[str, ...] = (), platform: str | None = None):
+def tool(params: dict | None = None, optional: tuple[str, ...] = (), platform: str | None = None,
+         confirm: Callable[..., Ask | None] | None = None):
     params = params or {}
 
     def register(fn):
         if platform is None or sys.platform == platform:
+            if confirm:
+                CONFIRM[fn.__name__] = confirm
             REGISTRY[fn.__name__] = (fn, {
                 "type": "function",
                 "function": {
@@ -54,21 +68,78 @@ class Memory:
         tmp.replace(self.path)
 
 
+async def _nowhere(title: str, **content) -> None:
+    """Used when no page is connected."""
+
+
 class Toolbox:
     """Shared state for tools, and the single place they are executed."""
 
-    def __init__(self, memory: Memory, notify: Callable[[str], Awaitable[None]]):
-        self.memory, self.notify = memory, notify
+    def __init__(self, memory: Memory, notify: Callable[[str], Awaitable[None]], allow_commands: bool = True):
+        self.memory, self.notify, self.allow_commands = memory, notify, allow_commands
         self.tasks: set[asyncio.Task] = set()
+        self.show: Callable[..., Awaitable[None]] = _nowhere
+        self.approve: Callable[[Ask], Awaitable[bool]] | None = None
+        self.log = ActionLog(memory.path.parent / "actions.log")
+        self.new_turn()
+        self.read_content = False
+
+    def bind(self, show, approve) -> "Toolbox":
+        """The same tools, showing results and asking for approval in one browser page."""
+        box = copy.copy(self)
+        box.show, box.approve = show, approve
+        box.read_content = False
+        return box
 
     @property
     def schemas(self) -> list[dict]:
-        return [schema for _, schema in REGISTRY.values()]
+        return [schema for name, (_, schema) in REGISTRY.items() if (self.approve or name not in ALWAYS_ASK) and (self.allow_commands or name != "run_command")]
+
+    def new_turn(self) -> None:
+        self.asked, self.denied = 0, False
+
+    async def _guard(self, name: str, args: dict) -> str | None:
+        """Ask for approval where needed. Returns why the call must not go ahead."""
+        try:
+            ask = CONFIRM[name](**args) if name in CONFIRM else None
+        except Blocked as e:
+            self.log.write(name, json.dumps(args, ensure_ascii=False), "blocked")
+            return f"Error: {e}. Do not try another way."
+        if name == "open_website" and self.read_content:
+            # A file could tell the model to send what it read to someone's server
+            # inside an address, so the user gets to see the address.
+            ask = Ask(f"Open this address:\n{args.get('url')}")
+        if ask is None:
+            return None
+        if self.approve is None:
+            return "Error: this action needs approval on screen, which is not available"
+        # After a "no", or many questions in a row, stop asking: people start to
+        # click without reading.
+        if self.denied:
+            decision = "refused after an earlier denial"
+        elif self.asked >= MAX_APPROVALS:
+            decision = "refused, too many approvals"
+        else:
+            self.asked += 1
+            decision = "interrupted"
+            try:
+                decision = "approved" if await self.approve(ask) else "denied"
+            finally:
+                self.log.write(name, ask.action, decision)
+            if decision == "approved":
+                return None
+            self.denied = True
+            return "Error: the user did not approve this. Do not try it again or another way."
+        self.log.write(name, ask.action, decision)
+        return "Error: no more sensitive actions in this request. Tell the user what is left."
 
     async def call(self, name: str, args: dict) -> str:
-        if name not in REGISTRY:
+        if name not in REGISTRY or (name == "run_command" and not self.allow_commands):
             return f"Error: unknown tool {name}"
         try:
+            if refusal := await self._guard(name, args):
+                return refusal
+            self.read_content = self.read_content or name in READS_CONTENT
             return str(await REGISTRY[name][0](self, **args))
         except Exception as e:  # the model should hear about failures, not crash the turn
             return f"Error: {type(e).__name__}: {e}"
@@ -122,7 +193,7 @@ async def get_weather(box, city: str):
 
 @tool({
     "minutes": {"type": "number", "description": "Delay in minutes; 0.5 is 30 seconds"},
-    "message": {"type": "string", "description": "What to announce, in the user's language"},
+    "message": {"type": "string", "description": "What to announce, in the language you are told to reply in"},
 })
 async def set_timer(box, minutes: float, message: str):
     """Set a timer or reminder that is announced aloud after a delay."""
@@ -178,9 +249,17 @@ async def search_web(box, query: str):
 
 async def _run(*cmd: str) -> str:
     proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
-    out = (await proc.communicate())[0].decode(errors="replace").strip()
+    try:
+        # macOS may open a dialog, such as a permission prompt, and wait for it.
+        out = (await asyncio.wait_for(proc.communicate(), 20))[0].decode(errors="replace").strip()
+    except TimeoutError:
+        return "Error: no response. macOS may be waiting for a permission or an answer on screen"
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
     return f"Error: {out}" if proc.returncode else out or "Done."
 
 
@@ -196,3 +275,6 @@ async def open_app(box, name: str):
 async def set_volume(box, percent: int):
     """Set the speaker volume of this computer."""
     return await _run("osascript", "-e", f"set volume output volume {max(0, min(100, int(percent)))}")
+
+
+from . import computer  # noqa: E402,F401  (registers the tools that control the computer)

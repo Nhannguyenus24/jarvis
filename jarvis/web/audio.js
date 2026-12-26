@@ -228,7 +228,8 @@ export class Voice {
     return new Promise((resolve) => {
       const u = new SpeechSynthesisUtterance(text);
       u.lang = language === "vi" ? "vi-VN" : "en-GB";
-      const voice = speechSynthesis.getVoices().find((v) => v.lang.replace("_", "-") === u.lang);
+      const voices = speechSynthesis.getVoices().filter((v) => v.lang.replace("_", "-") === u.lang);
+      const voice = voices.find((v) => /\bmale\b|daniel|george|ryan|thomas/i.test(v.name)) ?? voices[0];
       if (voice) u.voice = voice;
       u.onend = u.onerror = resolve;
       speechSynthesis.speak(u);

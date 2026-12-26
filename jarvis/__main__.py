@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import importlib.util
 import logging
 import shutil
 import subprocess
@@ -9,9 +10,10 @@ import sys
 import threading
 import webbrowser
 
-from .config import Config, load
+from . import stt
+from .config import Config, create_speaker, load
 from .llm import Ollama
-from .stt import Transcriber
+from .tts import download_kokoro
 
 
 def setup(config: Config) -> int:
@@ -21,8 +23,12 @@ def setup(config: Config) -> int:
     print(f"Pulling {config.model} with Ollama ...")
     if subprocess.run(["ollama", "pull", config.model]).returncode:
         return 1
-    print(f"Fetching Whisper '{config.stt_model}' from Hugging Face ...")
-    Transcriber(config.stt_model, config.stt_device, config.language_list).load(download=True)
+    recogniser = stt.create(config.stt_model, config.stt_device, config.language_list)
+    print(f"Fetching {recogniser.label} from Hugging Face ...")
+    recogniser.load(download=True)
+    if config.tts in ("auto", "kokoro") and importlib.util.find_spec("kokoro_onnx"):
+        print("Fetching the Kokoro voices from GitHub ...")
+        download_kokoro(config.data_path / "models")
     print("All set. Start with: jarvis")
     return 0
 
@@ -43,10 +49,17 @@ def doctor(config: Config) -> int:
     except Exception as e:
         report("Ollama", False, f"not reachable ({type(e).__name__}), run: ollama serve")
     try:
-        Transcriber(config.stt_model, config.stt_device, config.language_list).load()
-        report("Whisper", True, config.stt_model)
+        recogniser = stt.create(config.stt_model, config.stt_device, config.language_list)
+        recogniser.load()
+        report("Speech recognition", True, recogniser.label)
     except Exception as e:
-        report("Whisper", False, str(e))
+        report("Speech recognition", False, str(e))
+    try:
+        speaker = create_speaker(config)
+        speaker.load()
+        report("Voice", True, speaker.backend)
+    except Exception as e:
+        report("Voice", False, str(e))
     return 0 if ok else 1
 
 

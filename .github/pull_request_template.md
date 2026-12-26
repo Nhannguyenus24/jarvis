@@ -5,5 +5,5 @@
 ## How it was tested
 
 - [ ] `pytest`
-- [ ] `node --test tests/sound.test.mjs` (if `audio.js` changed)
+- [ ] `node --test tests/*.test.mjs` (if the web interface changed)
 - [ ] Tried it with a real model (if the prompt, tools or speech changed): <!-- which one? -->

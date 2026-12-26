@@ -37,7 +37,7 @@ class Ollama:
             # num_predict stops the occasional endless repetition loop.
             "options": {
                 "num_ctx": self.num_ctx, "temperature": 0.6, "presence_penalty": 0, "repeat_penalty": 1.05,
-                "num_predict": 1500 if think or self.think else 500,
+                "num_predict": 1500 if think or self.think else 1000,
             },
         }
         try:

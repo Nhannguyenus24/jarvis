@@ -34,6 +34,30 @@ h2 { font: 600 13px var(--mono); color: var(--accent); margin-bottom: 12px; disp
 #actions .error { color: var(--bad); }
 #core { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; min-height: 0; }
 #reactor { width: 100%; flex: 1; min-height: 0; }
+#stage { width: 100%; max-height: 62%; display: flex; flex-direction: column; background: #081722; border: 1px solid var(--line); border-radius: 4px; padding: 14px 18px; }
+#stage[hidden] { display: none; }
+#stage h2, #stage-title { overflow-wrap: anywhere; }
+#stage-close { padding: 0; border: 0; font-size: 13px; color: var(--dim); align-self: start; margin-left: 16px; }
+#stage-body { overflow: auto; min-height: 0; }
+#stage-body > * + * { margin-top: 10px; }
+#stage-body h3 { font-size: 16px; }
+#stage-body ul { padding-left: 20px; }
+#stage-body li { overflow-wrap: anywhere; }
+#stage-body pre { font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+#stage-body img { display: block; max-width: 100%; }
+#stage-body table { border-collapse: collapse; width: 100%; font-size: 14px; }
+#stage-body :is(td, th) { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+#approvals { width: 100%; }
+.approval { background: #1d1508; border: 1px solid var(--warm); border-radius: 4px; padding: 14px 18px; margin-bottom: 12px; }
+.approval b { color: var(--warm); }
+.approval pre { font: 14px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0 14px; max-height: 30vh; overflow: auto; }
+.approval ul { padding-left: 20px; margin-bottom: 14px; }
+.approval ul:empty { display: none; }
+.approval.danger { border-color: var(--bad); background: #210d0c; }
+.approval.danger :is(b, li) { color: var(--bad); }
+.approval button:disabled { opacity: .4; cursor: wait; }
+.approval button + button { margin-left: 10px; }
+.approval .yes { border-color: var(--warm); color: var(--warm); }
 #status { font: 600 16px var(--mono); color: var(--accent); }
 #hint { color: var(--dim); font-size: 14px; min-height: 3em; text-align: center; max-width: 46ch; }
 [data-state=thinking] #status { color: var(--warm); }

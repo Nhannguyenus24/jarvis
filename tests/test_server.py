@@ -1,13 +1,15 @@
 """End-to-end over a real WebSocket, with the models replaced by fakes."""
 
 import asyncio
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from jarvis.config import Config
-from jarvis.server import Services, create_app
+from jarvis.guard import Ask
+from jarvis.server import Services, Session, create_app
 from jarvis.tts import Speaker
 
 
@@ -22,6 +24,8 @@ class FakeLLM:
             yield {"content": f"Tool said: {last['content'][:20]}. "}
         elif "forget" in last["content"]:
             yield {"tool_calls": [{"function": {"name": "forget", "arguments": {"fact": "x"}}}]}
+        elif "command" in last["content"]:
+            yield {"tool_calls": [{"function": {"name": "run_command", "arguments": {"command": "echo a\u202eb"}}}]}
         elif "open" in last["content"]:
             if think:
                 yield {"tool_calls": [{"function": {"name": "open_website", "arguments": {"url": "ftp://x"}}}]}
@@ -49,6 +53,11 @@ def rig(tmp_path):
     with TestClient(create_app(config, services, warm_up=False), base_url="http://localhost") as client:
         with client.websocket_connect("ws://localhost/ws") as ws:
             yield ws, services, client
+
+
+def services_loop_call(rig, fn):
+    """Start a coroutine function on the server's event loop."""
+    rig[2].portal.start_task_soon(fn)
 
 
 def until(ws, kind):
@@ -141,6 +150,64 @@ def test_conversation_only_ever_grows(rig):
         until(ws, "done")
     for before, after in zip(services.llm.requests, services.llm.requests[1:]):
         assert after[: len(before)] == before
+
+
+def test_replies_stay_english_unless_a_vietnamese_voice_is_set(rig):
+    ws, services, _ = rig
+    ws.send_json({"type": "text", "text": "Thời tiết Đà Nẵng?"})
+    until(ws, "done")
+    assert "Reply in English" in services.llm.requests[-1][-1]["content"]
+    say(ws, services, "Jarvis ơi!")
+    assert of(until(ws, "done"), "speech")[0]["language"] == "en"
+    services.config.voice_vi = "Linh"
+    ws.send_json({"type": "text", "text": "Thời tiết Đà Nẵng?"})
+    until(ws, "done")
+    assert "Reply in Vietnamese" in services.llm.requests[-1][-1]["content"]
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_commands_wait_for_a_click(rig, approved):
+    ws, services, _ = rig
+    ws.send_json({"type": "text", "text": "command"})
+    ask = of(until(ws, "approval"), "approval")[0]
+    assert "echo a\\u202eb" in ask["action"]  # hidden characters are made visible
+    ws.send_json({"type": "approval", "id": "wrong", "approved": True})
+    ws.send_json({"type": "approval", "id": ask["id"], "approved": approved})
+    events = until(ws, "done")
+    assert bool(of(events, "show")) == approved
+    assert ("did not approve" in str(events)) != approved
+
+
+def test_a_warning_cannot_be_approved_instantly(rig, monkeypatch):
+    ws, services, _ = rig
+    monkeypatch.setattr("jarvis.server.WARNING_DELAY", 0.3)
+    session = next(iter(services.sessions))
+    pending = []
+
+    async def ask():
+        pending.append(await session.approve(Ask("rm x", ("Deletes files",))))
+
+    services_loop_call(rig, ask)
+    e = of(until(ws, "approval"), "approval")[0]
+    assert e["warnings"] == ["Deletes files"]
+    ws.send_json({"type": "approval", "id": e["id"], "approved": True})
+    time.sleep(0.4)
+    assert pending == []
+    ws.send_json({"type": "approval", "id": e["id"], "approved": True})
+    until(ws, "approval_closed")
+
+
+def test_a_new_request_withdraws_a_pending_approval(rig):
+    ws, *_ = rig
+    ws.send_json({"type": "text", "text": "command"})
+    until(ws, "approval")
+    ws.send_json({"type": "text", "text": "hello"})
+    assert not of(until(ws, "done"), "show")
+
+
+def test_no_risky_tools_when_reachable_from_the_network(tmp_path):
+    services = Services(Config(data_dir=str(tmp_path), host="0.0.0.0"), FakeLLM(), FakeSTT(), Speaker("browser", "", "", 0))
+    assert "run_command" not in {s["function"]["name"] for s in Session(None, services).tools.schemas}
 
 
 def test_foreign_pages_are_rejected(rig):

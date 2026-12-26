@@ -4,20 +4,24 @@
 model = "qwen3:8b"                       # any Ollama model with tool support
 ollama_url = "http://127.0.0.1:11434"
 think = false                            # true = smarter but much slower replies
-num_ctx = 8192
+num_ctx = 16384
 
-stt_model = "small"                      # base | small | medium | large-v3-turbo
+stt_model = "auto"                       # auto | parakeet (English) | small | medium | large-v3-turbo
 stt_device = "auto"                      # auto | cpu | cuda
 languages = "vi,en"                      # languages Jarvis listens for
 
-tts = "auto"                             # auto | say (macOS) | browser | off
-voice_vi = "Linh"
-voice_en = "Daniel"
+tts = "auto"                             # auto | kokoro | say (macOS) | browser | off
+kokoro_voice = "bm_george"               # British men: bm_george, bm_lewis, bm_daniel, bm_fable
+kokoro_speed = 1.0
+voice_en = "Daniel"                      # British male
+voice_vi = ""                            # empty = always reply in English; "Linh" (female) = Vietnamese replies
 speech_rate = 190
 
 address = "sir"                          # how Jarvis addresses you in English
 address_vi = "ngài"                      # ... and in Vietnamese
 awake_seconds = 20                       # follow-up window without the wake word
+
+allow_commands = true                    # false = Jarvis can never run shell commands
 
 host = "127.0.0.1"
 port = 8765

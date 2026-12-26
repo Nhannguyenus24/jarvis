@@ -1,9 +1,10 @@
 import { Microphone, Voice } from "./audio.js";
 import { startReactor } from "./reactor.js";
+import { render } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
 const LABELS = {
-  offline: "Offline", idle: "Microphone off", waiting: "Waiting for microphone", ready: "Ready, say “Jarvis”", listening: "Listening",
+  offline: "Offline", approval: "Waiting for your approval", idle: "Microphone off", waiting: "Waiting for microphone", ready: "Ready, say “Jarvis”", listening: "Listening",
   transcribing: "Decoding speech", thinking: "Thinking", speaking: "Speaking",
 };
 let ws, turn = 0, reply = null, busy = false, transcribing = false, hearing = false, capturing = false;
@@ -30,6 +31,7 @@ function state() {
   if (ws?.readyState !== WebSocket.OPEN) return "offline";
   if (capturing) return "listening";
   if (voice.playing) return "speaking";
+  if ($("approvals").childElementCount) return "approval";
   if (busy) return "thinking";
   if (transcribing) return "transcribing";
   if (!hearing) return "idle";
@@ -73,7 +75,7 @@ function gauge(name, value, warnHigh = true) {
 
 const handlers = {
   hello(e) {
-    $("engine").textContent = `${e.model} / whisper ${e.stt}`;
+    $("engine").textContent = [e.model, e.stt, e.tts].filter(Boolean).join(" / ");
     refresh(readyHint());
   },
   stats(e) {
@@ -119,6 +121,58 @@ const handlers = {
       li.lastChild.textContent = e.result.slice(0, 160);
     }
   },
+  show(e) {
+    const body = $("stage-body");
+    $("stage-title").textContent = e.title;
+    if (e.image?.startsWith("data:image/")) {
+      const img = document.createElement("img");
+      img.src = e.image;
+      img.alt = e.title;
+      body.replaceChildren(img);
+    } else if (e.plain) {
+      const pre = document.createElement("pre");
+      pre.textContent = e.text;
+      body.replaceChildren(pre);
+    } else {
+      body.replaceChildren(...render(e.text ?? ""));
+    }
+    body.scrollTop = 0;
+    $("stage").hidden = false;
+  },
+  approval(e) {
+    const card = document.createElement("div");
+    card.className = "approval";
+    card.id = `approval-${e.id}`;
+    const title = document.createElement("b");
+    title.textContent = "Jarvis asks for approval";
+    const action = document.createElement("pre");
+    action.textContent = e.action;
+    const buttons = [["Deny", false], ["Approve", true]].map(([label, approved]) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.className = approved ? "yes" : "no";
+      // Only a real click counts, so scripts cannot approve.
+      b.onclick = (event) => event.isTrusted && send({ type: "approval", id: e.id, approved });
+      return b;
+    });
+    const warnings = document.createElement("ul");
+    warnings.append(...e.warnings.map((w) => Object.assign(document.createElement("li"), { textContent: w })));
+    if (e.warnings.length) {
+      card.classList.add("danger");
+      title.textContent = "Careful: Jarvis asks for approval";
+      buttons[1].disabled = true;
+      setTimeout(() => { buttons[1].disabled = false; }, e.delay * 1000 + 100);
+    }
+    card.append(title, action, warnings, ...buttons);
+    $("approvals").append(card);
+    buttons[0].focus();
+    refresh();
+  },
+  approval_closed(e) {
+    document.getElementById(`approval-${e.id}`)?.remove();
+    refresh();
+  },
   speech(e) { voice.enqueue(e); refresh(); },
   done() { busy = false; refresh(); },
   ignored(e) {
@@ -141,6 +195,7 @@ function connect() {
   };
   ws.onclose = () => {
     busy = transcribing = false;
+    $("approvals").replaceChildren();
     turn = 0;
     refresh("Connection lost. Retrying.");
     setTimeout(connect, 2000);
@@ -223,7 +278,9 @@ $("reset").onclick = () => {
   send({ type: "reset" });
   $("log").replaceChildren();
   $("actions").replaceChildren();
+  $("stage").hidden = true;
 };
+$("stage-close").onclick = () => { $("stage").hidden = true; };
 
 let spaceDown = false;
 const typing = (el) => el.closest("input, button");

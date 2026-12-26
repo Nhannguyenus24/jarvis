@@ -5,6 +5,7 @@ import base64
 import contextlib
 import json
 import logging
+import secrets
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -13,12 +14,14 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import stt as speech_to_text
 from .agent import Agent
-from .config import Config
+from .config import Config, create_speaker
+from .guard import Ask
 from .llm import LLMError, Ollama
-from .stt import SAMPLE_RATE, SpeechModelMissing, Transcriber
+from .stt import SAMPLE_RATE, SpeechModelMissing
 from .tools import Memory, Toolbox, system_stats
-from .tts import SentenceSplitter, Speaker, detect_language, speakable
+from .tts import SentenceSplitter, detect_language, speakable
 from .wake import extract_command
 
 log = logging.getLogger("jarvis")
@@ -26,21 +29,35 @@ WEB = Path(__file__).parent / "web"
 MAX_AUDIO = SAMPLE_RATE * 2 * 60  # one minute
 
 
+APPROVAL_SECONDS = 60
+WARNING_DELAY = 2
+
+
+def printable(text: str) -> str:
+    """Make invisible and direction-changing characters visible, so that what is
+    approved is what runs."""
+    return "".join(c if c.isprintable() or c == "\n" else f"\\u{ord(c):04x}" for c in text)
+
+
 class Services:
     def __init__(self, config: Config, llm=None, stt=None, speaker=None):
         self.config = config
         self.llm = llm or Ollama(config.ollama_url, config.model, config.think, config.num_ctx)
-        self.stt = stt or Transcriber(config.stt_model, config.stt_device, config.language_list)
-        self.speaker = speaker or Speaker(config.tts, config.voice_vi, config.voice_en, config.speech_rate)
+        self.stt = stt or speech_to_text.create(config.stt_model, config.stt_device, config.language_list)
+        self.speaker = speaker or create_speaker(config)
         self.sessions: set[Session] = set()
-        self.tools = Toolbox(Memory(config.data_path / "memory.json"), self.notify)
+        self.tools = Toolbox(Memory(config.data_path / "memory.json"), self.notify, config.allow_commands)
 
     async def notify(self, message: str) -> None:
         for session in list(self.sessions):
             await session.say(message, "notice")
 
     async def warm_up(self) -> None:
-        for name, job in (("Qwen", self.llm.warm_up()), ("Whisper", asyncio.to_thread(self.stt.load))):
+        for name, job in (
+            ("Language model", self.llm.warm_up()),
+            ("Speech recognition", asyncio.to_thread(self.stt.load)),
+            ("Voice", asyncio.to_thread(self.speaker.load)),
+        ):
             try:
                 await job
                 log.info("%s ready", name)
@@ -51,7 +68,11 @@ class Services:
 class Session:
     def __init__(self, ws: WebSocket, services: Services):
         self.ws, self.s = ws, services
-        self.agent = Agent(services.config, services.llm, services.tools)
+        # Without a login, only pages on this computer may ask for risky actions.
+        local = services.config.host in ("127.0.0.1", "localhost", "::1")
+        self.tools = services.tools.bind(self.show, self.approve if local else None)
+        self.agent = Agent(services.config, services.llm, self.tools)
+        self.approvals: dict[str, tuple[asyncio.Future[bool], float]] = {}  # answer, earliest approval
         self.turn = 0
         self.task: asyncio.Task | None = None
         self.awake_until = 0.0
@@ -80,7 +101,8 @@ class Session:
         clean = speakable(text)
         if not clean or self.s.speaker.backend == "off":
             return
-        language = detect_language(clean)
+        # A Vietnamese place name in an English reply must not switch the voice.
+        language = detect_language(clean) if self.s.config.voice_vi else "en"
         wav = await self.s.speaker.synthesize(clean, language)
         event = {"type": "speech", "turn": turn, "text": clean, "language": language}
         if wav:
@@ -91,6 +113,28 @@ class Session:
         """Speak a fixed line without involving the model."""
         await self.send({"type": kind, "turn": self.turn, "text": text})
         await self._speak(text, self.turn)
+
+    async def show(self, title: str, **content) -> None:
+        """Put something on the HUD: text= (light markdown) or image= (data URL)."""
+        await self.send({"type": "show", "title": title, **content})
+
+    async def approve(self, ask: Ask) -> bool:
+        """Ask on screen. Only a click approves: a misheard "yes" must not."""
+        key = secrets.token_hex(8)
+        answer = asyncio.get_running_loop().create_future()
+        # Time to read a warning before the click counts.
+        delay = WARNING_DELAY if ask.warnings else 0
+        self.approvals[key] = answer, time.monotonic() + delay
+        await self.send({"type": "approval", "id": key, "action": printable(ask.action),
+                         "warnings": list(ask.warnings), "delay": delay})
+        self.spawn(self._speak(f"This needs your approval on screen, {self.s.config.address}.", self.turn))
+        try:
+            return await asyncio.wait_for(answer, APPROVAL_SECONDS)
+        except TimeoutError:
+            return False
+        finally:
+            del self.approvals[key]
+            await asyncio.shield(self.send({"type": "approval_closed", "id": key}))
 
     async def hear(self, pcm: bytes, push_to_talk: bool, while_speaking: bool) -> None:
         await self.send({"type": "state", "state": "transcribing"})
@@ -113,7 +157,7 @@ class Session:
             await self.cancel()
             self.turn += 1
             await self.send({"type": "user", "turn": self.turn, "text": text})
-            vi = self.s.config.language_list[:1] == ["vi"]
+            vi = self.s.config.voice_vi and self.s.config.language_list[:1] == ["vi"]
             await self.say(f"Vâng, thưa {self.s.config.address_vi}?" if vi else f"At your service, {self.s.config.address}.")
             self.stay_awake()
             await self.send({"type": "done", "turn": self.turn})
@@ -142,6 +186,7 @@ class Session:
             elif event["type"] == "tool" and (rest := splitter.flush()):
                 queue.put_nowait(rest)
 
+        self.tools.new_turn()
         speech = asyncio.create_task(speak_in_order())
         try:
             await self.agent.respond(text, emit)
@@ -166,8 +211,8 @@ class Session:
 
     async def run(self) -> None:
         self.spawn(self.telemetry())
-        await self.send({"type": "hello", "model": self.s.config.model, "stt": self.s.config.stt_model,
-                         "tts": self.s.speaker.backend, "tools": [t["function"]["name"] for t in self.s.tools.schemas],
+        await self.send({"type": "hello", "model": self.s.config.model, "stt": getattr(self.s.stt, "label", ""),
+                         "tts": self.s.speaker.backend, "tools": [t["function"]["name"] for t in self.tools.schemas],
                          "sample_rate": SAMPLE_RATE})
         meta: dict = {}
         while True:
@@ -190,6 +235,11 @@ class Session:
                 await self.start(str(event["text"]).strip()[:4000])
             elif kind == "spoken":  # playback ended: the follow-up window starts now
                 self.stay_awake()
+            elif kind == "approval":
+                answer, earliest = self.approvals.get(str(event.get("id")), (None, 0))
+                approved = event.get("approved") is True
+                if answer and not answer.done() and (not approved or time.monotonic() >= earliest):
+                    answer.set_result(approved)
             elif kind == "cancel":
                 await self.cancel()
                 self.turn += 1
