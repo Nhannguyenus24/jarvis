@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import stt as speech_to_text
+from .access import access_key
 from .agent import Agent
 from .config import Config, create_speaker
 from .guard import Ask
@@ -31,6 +32,16 @@ MAX_AUDIO = SAMPLE_RATE * 2 * 60  # one minute
 
 APPROVAL_SECONDS = 60
 WARNING_DELAY = 2
+AUTH_SECONDS = 5
+HEADERS = {
+    "Cache-Control": "no-cache",  # otherwise browsers keep running the old interface after an update
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; "
+                               "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+                               "frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",  # no other page may overlay the Approve button
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 
 
 def printable(text: str) -> str:
@@ -42,6 +53,7 @@ def printable(text: str) -> str:
 class Services:
     def __init__(self, config: Config, llm=None, stt=None, speaker=None):
         self.config = config
+        self.key = access_key(config.data_path)
         self.llm = llm or Ollama(config.ollama_url, config.model, config.think, config.num_ctx)
         self.stt = stt or speech_to_text.create(config.stt_model, config.stt_device, config.language_list)
         self.speaker = speaker or create_speaker(config)
@@ -68,7 +80,7 @@ class Services:
 class Session:
     def __init__(self, ws: WebSocket, services: Services):
         self.ws, self.s = ws, services
-        # Without a login, only pages on this computer may ask for risky actions.
+        # Off this computer the connection is not encrypted, so no risky actions there.
         local = services.config.host in ("127.0.0.1", "localhost", "::1")
         self.tools = services.tools.bind(self.show, self.approve if local else None)
         self.agent = Agent(services.config, services.llm, self.tools)
@@ -260,6 +272,15 @@ def same_origin(ws: WebSocket) -> bool:
     return origin is None or urlparse(origin).netloc == ws.headers.get("host")
 
 
+async def authorised(ws: WebSocket, key: str) -> bool:
+    """The first message must carry the access key; see access.py."""
+    try:
+        event = json.loads(await asyncio.wait_for(ws.receive_text(), AUTH_SECONDS))
+        return event["type"] == "auth" and secrets.compare_digest(str(event["key"]).encode(), key.encode())
+    except (TimeoutError, WebSocketDisconnect, ValueError, KeyError, TypeError):
+        return False
+
+
 def create_app(config: Config, services: Services | None = None, warm_up: bool = True) -> FastAPI:
     services = services or Services(config)
 
@@ -275,10 +296,9 @@ def create_app(config: Config, services: Services | None = None, warm_up: bool =
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", config.host])
 
     @app.middleware("http")
-    async def revalidate(request, call_next):
-        """Otherwise browsers keep running the old interface after an update."""
+    async def protect(request, call_next):
         response = await call_next(request)
-        response.headers["Cache-Control"] = "no-cache"
+        response.headers.update(HEADERS)
         return response
 
     @app.websocket("/ws")
@@ -287,6 +307,10 @@ def create_app(config: Config, services: Services | None = None, warm_up: bool =
             await ws.close(code=1008)
             return
         await ws.accept()
+        if not await authorised(ws, services.key):
+            with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+                await ws.close(code=4401)
+            return
         session = Session(ws, services)
         services.sessions.add(session)
         try:

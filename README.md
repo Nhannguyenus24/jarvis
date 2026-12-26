@@ -23,7 +23,8 @@ git clone https://github.com/Nhannguyenus24/jarvis && cd jarvis
 python3 -m venv .venv
 .venv/bin/pip install -e .
 .venv/bin/jarvis setup     # tải Qwen 8B và Whisper, khoảng 5,7 GB, chỉ một lần
-.venv/bin/jarvis           # mở http://localhost:8765
+.venv/bin/jarvis           # tự mở trang trong trình duyệt
+.venv/bin/jarvis open      # mở lại trang khi Jarvis đang chạy
 ```
 
 **Tiếng Anh tốt hơn (nên dùng trên Mac Apple Silicon):** cài `pip install -e '.[english]'` rồi chạy lại `jarvis setup` (thêm khoảng 2,8 GB). Jarvis sẽ dùng Parakeet v2 để nghe, nhanh hơn nhiều nhưng **chỉ hiểu tiếng Anh**, và giọng nam Anh của Kokoro. Muốn nghe tiếng Việt lại, đặt `stt_model = "small"`. Kokoro kéo theo phonemizer và eSpeak NG theo giấy phép GPL.
@@ -59,14 +60,15 @@ Giọng nói có thể bị nghe nhầm và model nhỏ có thể sai, nên có 
 
 | Mức | Gồm | Jarvis làm gì |
 | --- | --- | --- |
-| Hỏi | Chạy lệnh, di chuyển, bỏ vào Thùng rác, đọc bộ nhớ tạm, xem file có tên giống mật khẩu hay khóa, mở địa chỉ web sau khi đã đọc nội dung file | Hiện nguyên văn trên HUD, chờ bạn bấm **Approve** |
-| Cảnh báo | Lệnh xóa, ghi đè, dùng mạng, chạy script, cài phần mềm, đổi cài đặt; mở file chạy được; xóa cả thư mục | Khung đỏ nêu rõ rủi ro, nút **Approve** chờ 2 giây mới bấm được |
+| Hỏi | Chạy lệnh, di chuyển, bỏ vào Thùng rác, đọc bộ nhớ tạm, xem file có tên giống mật khẩu hay khóa, mở địa chỉ web, tìm trên Google hay ghi nhớ lâu dài sau khi đã đọc nội dung file | Hiện nguyên văn trên HUD, chờ bạn bấm **Approve** |
+| Cảnh báo | Lệnh xóa, ghi đè, dùng mạng, chạy script, cài phần mềm, đổi cài đặt; mở file không phải tài liệu, ảnh, nhạc hay phim thông thường; xóa cả thư mục | Khung đỏ nêu rõ rủi ro, nút **Approve** chờ 2 giây mới bấm được |
 | Chặn | `sudo`, xóa thư mục cá nhân hay thư mục chính, xóa ổ đĩa, tắt bảo mật, đọc khóa SSH hay Keychain, tải mã về chạy thẳng, sửa cài đặt của chính Jarvis | Từ chối, không hiện nút duyệt |
 
 - Nói "yes" không được tính là duyệt; sau 60 giây coi như từ chối.
 - Mỗi yêu cầu tối đa 3 lần hỏi. Bạn từ chối một lần thì Jarvis dừng mọi việc nhạy cảm còn lại của yêu cầu đó.
 - Mọi quyết định được ghi vào `~/.jarvis/actions.log` trên máy bạn.
 - Các công cụ file không đọc file ẩn, `~/Library` hay bất cứ thứ gì ngoài thư mục cá nhân.
+- Tiến trình chạy nền do một lệnh để lại sẽ bị dừng khi lệnh kết thúc.
 - Muốn cấm hẳn lệnh shell: `allow_commands = false`.
 
 Danh sách chặn chỉ là lớp phòng thêm và **không bắt được mọi lệnh nguy hiểm**. Hãy đọc kỹ trước khi bấm Approve.
@@ -109,7 +111,7 @@ Chép `jarvis.example.toml` thành `jarvis.toml`, hoặc dùng biến môi trư�
 
 Khi trang mở, micro luôn bật. Trình duyệt chỉ gửi đoạn có tiếng động tới server trên máy bạn; câu không gọi "Jarvis" bị bỏ đi, không lưu lại. Bấm **Stop listening** để tắt micro; lựa chọn này được ghi nhớ.
 
-Server chỉ nghe ở `127.0.0.1`, từ chối WebSocket từ trang web khác, và không có đăng nhập. Đừng mở nó ra mạng.
+Server chỉ nghe ở `127.0.0.1`, từ chối WebSocket từ trang web khác, và chỉ nhận trang có khóa truy cập (`~/.jarvis/key`, chỉ tài khoản của bạn đọc được). `jarvis` và `jarvis open` tự đưa khóa cho trình duyệt; `jarvis open --no-browser` in ra link riêng, đừng chia sẻ link đó. Chương trình chạy dưới chính tài khoản của bạn vẫn đọc được khóa. Kết nối không được mã hóa, nên đừng mở server ra mạng.
 
 ## Phát triển
 

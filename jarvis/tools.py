@@ -26,6 +26,9 @@ from .guard import ActionLog, Ask, Blocked
 REGISTRY: dict[str, tuple[Callable, dict]] = {}
 # Tool name -> (args -> what to approve, or None if this call is harmless)
 CONFIRM: dict[str, Callable[..., Ask | None]] = {}
+# Tools that can carry text out of this session; they ask once private content was read.
+LEAVES_SESSION = {"open_website": "Open this address", "search_web": "Search Google for",
+                  "remember": "Remember this permanently"}
 ALWAYS_ASK = {"move_file", "trash_file", "run_command", "read_clipboard"}  # pointless without a page to ask on
 MAX_APPROVALS = 3  # per request
 READS_CONTENT = {"show_file", "read_clipboard", "run_command", "find_files", "list_folder"}
@@ -105,10 +108,10 @@ class Toolbox:
         except Blocked as e:
             self.log.write(name, json.dumps(args, ensure_ascii=False), "blocked")
             return f"Error: {e}. Do not try another way."
-        if name == "open_website" and self.read_content:
+        if name in LEAVES_SESSION and self.read_content:
             # A file could tell the model to send what it read to someone's server
-            # inside an address, so the user gets to see the address.
-            ask = Ask(f"Open this address:\n{args.get('url')}")
+            # inside an address, now or in a later session through a remembered fact.
+            ask = Ask(f"{LEAVES_SESSION[name]}:\n{next(iter(args.values()), '')}")
         if ask is None:
             return None
         if self.approve is None:
@@ -247,13 +250,24 @@ async def search_web(box, query: str):
     return await open_website(box, f"https://www.google.com/search?q={quote_plus(query)}")
 
 
+async def capture(proc: asyncio.subprocess.Process, seconds: float, limit: int = 200_000) -> str:
+    """Wait for a program and return the start of its output. The rest is read and
+    dropped, so that endless output cannot fill the memory."""
+    kept = bytearray()
+    async with asyncio.timeout(seconds):
+        while chunk := await proc.stdout.read(65536):
+            kept += chunk[: limit - len(kept)]
+        await proc.wait()
+    return kept.decode(errors="replace").strip()
+
+
 async def _run(*cmd: str) -> str:
     proc = await asyncio.create_subprocess_exec(
         *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
     try:
         # macOS may open a dialog, such as a permission prompt, and wait for it.
-        out = (await asyncio.wait_for(proc.communicate(), 20))[0].decode(errors="replace").strip()
+        out = await capture(proc, 20)
     except TimeoutError:
         return "Error: no response. macOS may be waiting for a permission or an answer on screen"
     finally:

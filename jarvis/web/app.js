@@ -7,6 +7,12 @@ const LABELS = {
   offline: "Offline", approval: "Waiting for your approval", idle: "Microphone off", waiting: "Waiting for microphone", ready: "Ready, say “Jarvis”", listening: "Listening",
   transcribing: "Decoding speech", thinking: "Thinking", speaking: "Speaking",
 };
+// The private link carries the access key after the #. Keep it, and take it out of the address.
+const linked = new URLSearchParams(location.hash.slice(1)).get("key");
+if (linked) {
+  localStorage.setItem("jarvis.key", linked);
+  history.replaceState(null, "", location.pathname);
+}
 let ws, turn = 0, reply = null, busy = false, transcribing = false, hearing = false, capturing = false;
 
 const voice = new Voice(() => {
@@ -188,15 +194,20 @@ const handlers = {
 
 function connect() {
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onopen = () => send({ type: "auth", key: localStorage.getItem("jarvis.key") ?? "" });
   ws.onmessage = ({ data }) => {
     const e = JSON.parse(data);
     if (e.turn !== undefined && e.turn < turn) return; // left over from an interrupted turn
     handlers[e.type]?.(e);
   };
-  ws.onclose = () => {
+  ws.onclose = ({ code }) => {
     busy = transcribing = false;
     $("approvals").replaceChildren();
     turn = 0;
+    if (code === 4401) {
+      $("engine").textContent = "locked";
+      return refresh("This page has no access. In a terminal, run: jarvis open");
+    }
     refresh("Connection lost. Retrying.");
     setTimeout(connect, 2000);
   };

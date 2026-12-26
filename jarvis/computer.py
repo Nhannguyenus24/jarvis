@@ -13,21 +13,24 @@ from datetime import datetime
 from pathlib import Path
 
 from .guard import Ask, check_command, check_folder, looks_secret
-from .tools import _run, tool
+from .tools import _run, capture, tool
 
 HOME = Path.home()
 MAX_TEXT = 3000  # characters handed to the model
 IMAGES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp"}
 # Opening these runs code or installs something, unlike opening a document.
-RUNNABLE = {".app", ".command", ".sh", ".zsh", ".bash", ".tool", ".terminal", ".workflow", ".action", ".scpt",
-            ".scptd", ".applescript", ".pkg", ".mpkg", ".dmg", ".jar", ".py", ".rb", ".pl", ".js", ".exe", ".bat",
-            ".desktop", ".mobileconfig", ".prefpane", ".webloc", ".inetloc", ".fileloc", ".url", ".shortcut"}
+# Opened without asking. Everything else might run code: web pages, macros, installers, plug-ins.
+DOCUMENTS = {".pdf", ".txt", ".md", ".log", ".csv", ".tsv", ".rtf", ".docx", ".xlsx", ".pptx", ".pages", ".numbers",
+             ".key", ".odt", ".ods", ".odp", ".epub", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".tif",
+             ".tiff", ".bmp", ".mp3", ".m4a", ".wav", ".aac", ".flac", ".aiff", ".mp4", ".mov", ".m4v", ".mkv",
+             ".avi", ".webm"}
 
 
 def private(path: Path) -> bool:
-    """Hidden files and ~/Library hold keys, cookies and mail: off limits."""
+    """Hidden files and ~/Library hold keys, cookies and mail: off limits.
+    Mac disks ignore case, so ~/library is the same folder."""
     parts = path.relative_to(HOME).parts
-    return any(p.startswith(".") for p in parts) or parts[:1] == ("Library",)
+    return any(p.startswith(".") for p in parts) or parts[0].casefold() == "library"
 
 
 def locate(path: str, must_exist: bool = True) -> Path:
@@ -132,9 +135,11 @@ async def show_file(box, path: str):
 
 def _open_needs_approval(path: str) -> Ask | None:
     p = locate(path)
-    # The execute bit is meaningless on folders; bundles are caught by suffix.
-    if p.suffix.lower() in RUNNABLE or (p.is_file() and os.access(p, os.X_OK)):
-        return Ask(f"Open a file that can run code:\n{short(p)}", ("Only approve if you know where this file came from",))
+    # A folder with a suffix may be an application or another bundle.
+    suffix = p.suffix.lower()
+    harmless = suffix in DOCUMENTS | {""} if p.is_dir() else suffix in DOCUMENTS and not os.access(p, os.X_OK)
+    if not harmless:
+        return Ask(f"Open a file that may run code:\n{short(p)}", ("Only approve if you know where this file came from",))
     return None
 
 
@@ -208,19 +213,21 @@ async def trash_file(box, path: str):
 @tool({"command": {"type": "string", "description": "A shell command, run in the home folder"}},
       confirm=check_command)
 async def run_command(box, command: str):
-    """Run a shell command when no other tool fits. The output is also shown on screen."""
+    """Run a shell command when no other tool fits. The output is also shown on screen.
+    Anything it leaves in the background is stopped."""
     proc = await asyncio.create_subprocess_shell(
         command, cwd=HOME, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT, start_new_session=True)
     try:
-        out = (await asyncio.wait_for(proc.communicate(), 60))[0].decode(errors="replace").strip()
+        out = await capture(proc, 60)
     except TimeoutError:
         return "Error: stopped after 60 seconds"
     finally:
-        if proc.returncode is None:  # timed out or interrupted: stop its children too
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            await proc.wait()
+        # Leave nothing running that the user can no longer see. macOS reports
+        # PermissionError for a group that has already ended.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
     await box.show(f"$ {command}", text=out[:40_000] or "(no output)", plain=True)
     status = f"Error: exit code {proc.returncode}\n" if proc.returncode else ""
     return status + (out[:MAX_TEXT] or "Done, no output.")
