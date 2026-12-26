@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jarvis-local"
-version = "0.2.0"
+version = "0.2.1"
 description = "Local, open-source voice assistant in the spirit of Iron Man's J.A.R.V.I.S., powered by Qwen 8B and Whisper"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -1,11 +1,13 @@
 """Speech to text: Parakeet (English, fast, Apple Silicon) or Whisper (multilingual)."""
 
+import hashlib
 import importlib.util
 import platform
 import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 
@@ -118,6 +120,15 @@ class Whisper:
 
 
 PARAKEET = "mlx-community/parakeet-tdt-0.6b-v2"
+# This exact version, so that a later change to the repository cannot reach users.
+PARAKEET_REVISION = "8ae155301e23d820d82aa60d24817c900e69e487"
+PARAKEET_SHA256 = "b958c37a6baa6874a279108755c8f2818e27bf647d72d54800a234a421341dfe"
+
+
+def check_file(path: Path, sha256: str) -> None:
+    with path.open("rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != sha256:
+            raise RuntimeError(f"{path.name} is damaged or was changed: checksum mismatch")
 
 
 class Parakeet:
@@ -144,7 +155,10 @@ class Parakeet:
 
         try:
             path = snapshot_download(
-                PARAKEET, allow_patterns=["config.json", "model.safetensors"], local_files_only=not download)
+                PARAKEET, revision=PARAKEET_REVISION, allow_patterns=["config.json", "model.safetensors"],
+                local_files_only=not download)
+            if download:
+                check_file(Path(path) / "model.safetensors", PARAKEET_SHA256)
             self._model = from_pretrained(path)
         except Exception as e:
             if download:

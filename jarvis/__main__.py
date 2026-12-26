@@ -1,4 +1,4 @@
-"""Command line: jarvis [run | setup | doctor]"""
+"""Command line: jarvis [run | open | setup | doctor]"""
 
 import argparse
 import asyncio
@@ -8,9 +8,9 @@ import shutil
 import subprocess
 import sys
 import threading
-import webbrowser
 
 from . import stt
+from .access import address, open_page, private_link
 from .config import Config, create_speaker, load
 from .llm import Ollama
 from .tts import download_kokoro
@@ -68,10 +68,9 @@ def run(config: Config, open_browser: bool) -> int:
 
     from .server import create_app
 
-    url = f"http://{'localhost' if config.host == '127.0.0.1' else config.host}:{config.port}"
-    print(f"Jarvis is online: {url}")
+    print(f"Jarvis is online: {address(config)}\nTo open it in a browser: jarvis open")
     if open_browser:
-        timer = threading.Timer(1.5, webbrowser.open, [url])
+        timer = threading.Timer(1.5, open_page, [config])
         timer.daemon = True
         timer.start()
     uvicorn.run(create_app(config), host=config.host, port=config.port, log_level="warning")
@@ -80,9 +79,9 @@ def run(config: Config, open_browser: bool) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="jarvis", description="Local voice assistant")
-    parser.add_argument("command", nargs="?", default="run", choices=["run", "setup", "doctor"])
+    parser.add_argument("command", nargs="?", default="run", choices=["run", "open", "setup", "doctor"])
     parser.add_argument("--config", default="jarvis.toml")
-    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--no-browser", action="store_true", help="with open: print the private link instead")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("jarvis").setLevel(logging.INFO)
@@ -92,6 +91,10 @@ def main() -> None:
         sys.exit(str(e))
     if args.command == "run":
         sys.exit(run(config, not args.no_browser))
+    if args.command == "open":
+        if args.no_browser or not open_page(config):
+            print(private_link(config))
+        sys.exit(0)
     sys.exit(setup(config) if args.command == "setup" else doctor(config))
 
 

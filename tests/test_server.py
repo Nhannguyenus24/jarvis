@@ -2,11 +2,13 @@
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from jarvis.access import access_key, open_page
 from jarvis.config import Config
 from jarvis.guard import Ask
 from jarvis.server import Services, Session, create_app
@@ -52,6 +54,8 @@ def rig(tmp_path):
     services = Services(config, FakeLLM(), FakeSTT(), Speaker("browser", "", "", 0))
     with TestClient(create_app(config, services, warm_up=False), base_url="http://localhost") as client:
         with client.websocket_connect("ws://localhost/ws") as ws:
+            ws.send_json({"type": "auth", "key": services.key})
+            until(ws, "hello")
             yield ws, services, client
 
 
@@ -219,3 +223,42 @@ def test_foreign_pages_are_rejected(rig):
     page = client.get("/")
     assert "J.A.R.V.I.S." in page.text
     assert page.headers["cache-control"] == "no-cache"
+    assert page.headers["x-frame-options"] == "DENY" and "frame-ancestors 'none'" in page.headers["content-security-policy"]
+
+
+@pytest.mark.parametrize("first", [
+    {"type": "text", "text": "command"}, {"type": "auth", "key": "wrong"}, {"type": "auth", "key": ""},
+    {"type": "auth"}, {"type": "auth", "key": None}, ["auth"], "é",
+])
+def test_nothing_happens_without_the_access_key(rig, first):
+    _, services, client = rig
+    with client.websocket_connect("ws://localhost/ws") as ws:
+        ws.send_json(first)
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    assert closed.value.code == 4401
+    assert services.llm.requests == [] and len(services.sessions) == 1
+
+
+def test_silent_connections_are_closed(rig, monkeypatch):
+    monkeypatch.setattr("jarvis.server.AUTH_SECONDS", 0.1)
+    with rig[2].websocket_connect("ws://localhost/ws") as ws, pytest.raises(WebSocketDisconnect) as closed:
+        ws.receive_json()
+    assert closed.value.code == 4401
+
+
+def test_the_key_is_private_and_kept(tmp_path, monkeypatch):
+    opened, ran = [], []
+    monkeypatch.setattr("jarvis.access.webbrowser.open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr("jarvis.access.subprocess.run",
+                        lambda args, **k: ran.append((args, k["input"])) or SimpleNamespace(returncode=0))
+    config = Config(data_dir=str(tmp_path / "new"))
+    key = access_key(config.data_path)
+    assert len(key) > 40 and access_key(config.data_path) == key
+    monkeypatch.setattr("jarvis.access.sys.platform", "darwin")
+    assert open_page(config) and ran[0][0] == ["osascript"] and f"#key={key}" in ran[0][1]
+    monkeypatch.setattr("jarvis.access.sys.platform", "linux")
+    assert open_page(config) and key not in opened[0]
+    assert key in (config.data_path / "open.html").read_text()
+    for name in ("key", "open.html"):
+        assert (config.data_path / name).stat().st_mode & 0o077 == 0
