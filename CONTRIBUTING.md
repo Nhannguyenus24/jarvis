@@ -18,7 +18,9 @@ Test không cần tải model. *The tests need no model downloads.*
 
 1. Với thay đổi lớn, hãy mở issue trao đổi trước. *Open an issue first for large changes.*
 2. Tạo nhánh từ `main`, mỗi PR một việc. *Branch from `main`; one topic per PR.*
-3. Thêm test cho hành vi mới. CI phải xanh. *Add tests for new behaviour; CI must pass.*
+3. Thêm test cho hành vi mới. *Add tests for new behaviour.*
+
+Nhánh `main` được bảo vệ, kể cả với người duy trì: chỉ gộp qua PR, khi mọi job CI đều đạt và mọi góp ý đã được giải quyết. *`main` is protected, for maintainers too: changes land only through a PR, once every CI job passes and all review conversations are resolved.*
 
 ## Lưu ý thiết kế / Design notes
 
@@ -29,4 +31,6 @@ Test không cần tải model. *The tests need no model downloads.*
 
 ## Phát hành / Releases (maintainers)
 
-Update `version` in `pyproject.toml` and `jarvis/__init__.py`, merge, then push a matching tag such as `v0.2.0`. GitHub Actions tests, builds and publishes the release.
+Update `version` in `pyproject.toml` and `jarvis/__init__.py`, merge that through a PR, then push a matching tag such as `v0.2.0`. GitHub Actions tests, builds and publishes the release.
+
+The required CI jobs are listed by name in the repository's "Protect main" ruleset. When you rename a job or change the Python versions in `ci.yml`, update the ruleset too, or pull requests will wait for a job that no longer exists.
