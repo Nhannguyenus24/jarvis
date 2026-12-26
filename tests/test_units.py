@@ -266,12 +266,13 @@ def test_endless_output_is_cut_and_nothing_is_left_running(home, tmp_path):
     assert len(text) == 1000 and code == 0
     out = asyncio.run(b.call("run_command", {"command": "sleep 60 >/dev/null 2>&1 & echo $!"}))
     pid = int(out)
-    for _ in range(50):
-        if not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
-            break
-        time.sleep(0.05)
-    else:
-        pytest.fail("the background program is still running")
+    with contextlib.suppress(psutil.NoSuchProcess):  # gone, as it should be
+        for _ in range(50):
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the background program is still running")
 
 
 def test_changed_model_files_are_refused(tmp_path):

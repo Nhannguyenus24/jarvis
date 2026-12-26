@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -247,11 +248,16 @@ def test_silent_connections_are_closed(rig, monkeypatch):
 
 
 def test_the_key_is_private_and_kept(tmp_path, monkeypatch):
-    opened = []
+    opened, ran = [], []
     monkeypatch.setattr("jarvis.access.webbrowser.open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr("jarvis.access.subprocess.run",
+                        lambda args, **k: ran.append((args, k["input"])) or SimpleNamespace(returncode=0))
     config = Config(data_dir=str(tmp_path / "new"))
     key = access_key(config.data_path)
     assert len(key) > 40 and access_key(config.data_path) == key
+    monkeypatch.setattr("jarvis.access.sys.platform", "darwin")
+    assert open_page(config) and ran[0][0] == ["osascript"] and f"#key={key}" in ran[0][1]
+    monkeypatch.setattr("jarvis.access.sys.platform", "linux")
     assert open_page(config) and key not in opened[0]
     assert key in (config.data_path / "open.html").read_text()
     for name in ("key", "open.html"):

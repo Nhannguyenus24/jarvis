@@ -8,6 +8,8 @@ import html
 import json
 import os
 import secrets
+import subprocess
+import sys
 import webbrowser
 from pathlib import Path
 
@@ -43,9 +45,12 @@ def private_link(config: Config) -> str:
 
 
 def open_page(config: Config) -> bool:
-    """Open the HUD through a private file: a link given to the browser directly could
-    be seen by other users in the list of running programs."""
+    """Open the HUD without putting the link in a program's arguments, where other
+    users could see it in the list of running programs."""
     link = private_link(config)
+    if sys.platform == "darwin":  # browsers there ignore a local file opened by script
+        script = f"open location {json.dumps(link)}"
+        return subprocess.run(["osascript"], input=script, text=True, capture_output=True).returncode == 0
     page = config.data_path.resolve() / "open.html"
     script = json.dumps(link).replace("<", "\\u003c")
     _write_private(page, f'<!doctype html><meta charset="utf-8"><title>Jarvis</title>'
