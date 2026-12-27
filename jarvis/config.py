@@ -6,6 +6,8 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 
+from .mcp_servers import parse
+
 
 @dataclass
 class Config:
@@ -27,6 +29,7 @@ class Config:
     search: str = "browser"  # browser | searxng | tavily | brave
     searxng_url: str = "http://127.0.0.1:8888"
     search_key: str = field(default="", repr=False)
+    mcp: dict = field(default_factory=dict, repr=False)  # see mcp_servers.py
     alerts: bool = True
     quiet_hours: str = "22:00-07:00"
     address: str = "sir"
@@ -78,11 +81,14 @@ def load(path: str | Path = "jarvis.toml", env=os.environ) -> Config:
     for name in known:
         if (value := env.get(f"JARVIS_{name.upper()}")) is not None:
             data[name] = value
+    if "JARVIS_MCP" in env:
+        raise ValueError("MCP servers can only be set in the configuration file")
     config = Config(**{k: _coerce(k, known[k], v) for k, v in data.items()})
     if config.search not in ("browser", "searxng", "tavily", "brave"):
         raise ValueError(f"Invalid value for search: {config.search!r}. Use browser, searxng, tavily or brave")
     if config.search in ("tavily", "brave") and not config.search_key:
         raise ValueError(f"search = \"{config.search}\" needs search_key, or JARVIS_SEARCH_KEY")
+    parse(config.mcp)
     config.is_quiet(datetime.now())  # reports a mistake at the start
     return config
 

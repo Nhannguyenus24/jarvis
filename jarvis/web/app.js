@@ -67,11 +67,17 @@ function readyHint() {
   return "Say “Jarvis”, hold Space to talk, or type below.";
 }
 
+// Inside the menu bar application, whose window may be hidden.
+function tellApp(message) {
+  window.webkit?.messageHandlers?.jarvis?.postMessage(message);
+}
+
 function refresh(hint) {
   const s = state();
   document.body.dataset.state = s;
   $("status").textContent = LABELS[s];
   if (hint !== undefined) $("hint").textContent = hint;
+  tellApp({ state: s, label: LABELS[s], hearing });
 }
 
 function send(event) {
@@ -174,6 +180,7 @@ const handlers = {
     }
     body.scrollTop = 0;
     $("stage").hidden = false;
+    tellApp({ attention: true });
   },
   approval(e) {
     const card = document.createElement("div");
@@ -203,6 +210,7 @@ const handlers = {
     card.append(title, action, warnings, ...buttons);
     $("approvals").append(card);
     buttons[0].focus();
+    tellApp({ attention: true });
     refresh();
   },
   approval_closed(e) {

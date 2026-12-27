@@ -23,6 +23,7 @@ from .config import Config, create_speaker
 from .agenda import briefing_text, warnings
 from .guard import Ask
 from .llm import LLMError, Ollama
+from .mcp_servers import Hub
 from .schedule import Schedule
 from .stt import SAMPLE_RATE, SpeechModelMissing
 from .tools import Memory, Toolbox, system_stats
@@ -56,7 +57,7 @@ def printable(text: str) -> str:
 
 
 class Services:
-    def __init__(self, config: Config, llm=None, stt=None, speaker=None, turns=None):
+    def __init__(self, config: Config, llm=None, stt=None, speaker=None, turns=None, mcp=None):
         self.config = config
         self.key = access_key(config.data_path)
         self.llm = llm or Ollama(config.ollama_url, config.model, config.think, config.num_ctx)
@@ -65,8 +66,9 @@ class Services:
         self.turns = turns or SmartTurn(config.data_path / "models")
         self.sessions: set[Session] = set()
         self.schedule = Schedule(config.data_path / "schedule.json")
+        self.mcp = mcp or Hub.create(config.mcp, config.data_path)
         look = None if config.vision_model == "off" or not hasattr(self.llm, "look") else self.look
-        self.tools = Toolbox(Memory(config.data_path / "memory.json"), config, self.schedule, look)
+        self.tools = Toolbox(Memory(config.data_path / "memory.json"), config, self.schedule, look, self.mcp)
         self.background: set[asyncio.Task] = set()
         self.warned: set[str] = set()
 
@@ -346,6 +348,7 @@ class Session:
             elif kind == "reset":
                 await self.cancel()
                 self.agent.history.clear()
+                self.tools.chosen.clear()
 
     async def close(self) -> None:
         for task in self.background:
@@ -373,13 +376,14 @@ def create_app(config: Config, services: Services | None = None, warm_up: bool =
 
     @contextlib.asynccontextmanager
     async def lifespan(_):
-        jobs = [services.keep_time()]
+        jobs = [services.keep_time(), *(s.keep() for s in services.mcp.servers.values())]
         jobs += [services.warm_up()] if warm_up else []
         jobs += [services.keep_watch()] if config.alerts else []
         tasks = [asyncio.create_task(job) for job in jobs]
         yield
         for task in [*tasks, *services.background]:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)  # lets MCP servers end properly
 
     app = FastAPI(title="Jarvis", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     # Blocks DNS rebinding: a hostile domain pointed at 127.0.0.1 has the wrong Host.

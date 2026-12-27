@@ -35,3 +35,10 @@ allow_commands = true                    # false = Jarvis can never run shell co
 
 host = "127.0.0.1"
 port = 8765
+
+# Tools from MCP servers; see the README. Needs: pip install 'jarvis-local[mcp]'
+# [mcp.home]
+# url = "http://homeassistant.local:8123/api/mcp"   # or: command = ["npx", "-y", "some-server@1.2.3"]
+# headers = {Authorization = "Bearer ..."}          # or, with command: env = {TOKEN = "..."}
+# allow = []                                        # tools that may run without asking
+# only = []                                         # offer just these; empty = all

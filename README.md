@@ -31,6 +31,20 @@ python3 -m venv .venv
 
 `jarvis doctor` kiểm tra xem còn thiếu gì.
 
+### Chạy nền trên thanh menu (macOS 14 trở lên)
+
+```bash
+.venv/bin/jarvis app
+```
+
+Lệnh này dựng ứng dụng **Jarvis** trong `~/Applications` ngay trên máy bạn rồi mở nó. Jarvis nằm trên thanh menu, tự chạy server, và vẫn nghe khi bạn đóng cửa sổ, không cần trình duyệt hay Terminal. Cửa sổ tự hiện lên khi Jarvis cần bạn duyệt hoặc có thứ để xem.
+
+- Cần công cụ lập trình của Apple: `xcode-select --install`.
+- macOS sẽ hỏi quyền micro và các quyền khác cho riêng **Jarvis**. Chạy lại `jarvis app` sau khi cập nhật; nếu ứng dụng thay đổi, macOS có thể hỏi lại.
+- Muốn tự chạy khi mở máy: thêm Jarvis trong System Settings → General → Login Items.
+- Ứng dụng chỉ đọc file cấu hình, không đọc biến môi trường `JARVIS_*`. Nhật ký ở `~/.jarvis/jarvis.log`.
+- Gỡ bỏ: thoát Jarvis rồi xóa `~/Applications/Jarvis.app`.
+
 ## Sử dụng
 
 | Cách | Thao tác |
@@ -89,13 +103,35 @@ docker run -d --name searxng --restart unless-stopped -p 127.0.0.1:8888:8080 -v 
 
 Jarvis chỉ đọc đoạn trích trong kết quả, không tự mở các trang tìm được, nên câu trả lời có thể thiếu chi tiết. Nguồn luôn hiện trên HUD để bạn kiểm tra. Nội dung web do người lạ viết: sau khi đọc nó, Jarvis phải hỏi bạn trước khi mở địa chỉ hay ghi nhớ điều gì.
 
+### Kết nối thêm công cụ qua MCP
+
+Jarvis dùng được công cụ của các server [MCP](https://modelcontextprotocol.io), như Home Assistant. Cài `pip install -e '.[mcp]'`, rồi khai báo trong `jarvis.toml`:
+
+```toml
+[mcp.home]
+url = "http://homeassistant.local:8123/api/mcp"
+headers = {Authorization = "Bearer ..."}
+allow = ["GetLiveContext"]             # được chạy mà không hỏi
+
+[mcp.notes]
+command = ["npx", "-y", "ten-goi@1.2.3"]  # nên ghi rõ phiên bản
+env = {TOKEN = "..."}
+only = ["search", "read"]              # chỉ dùng những công cụ này
+```
+
+`jarvis doctor` thử kết nối và liệt kê công cụ của từng server.
+
+- **Mặc định công cụ nào cũng hỏi trước.** Chỉ thêm vào `allow` thứ bạn chấp nhận để Jarvis tự chạy, kể cả khi nghe nhầm hoặc bị nội dung nó vừa đọc xúi giục. Công cụ trong `allow` có thể gửi đi điều Jarvis biết mà không hỏi bạn.
+- Server MCP chạy bằng `command` là chương trình có đủ quyền của tài khoản bạn. Chỉ dùng server bạn tin.
+- Nếu mô tả công cụ quá dài (khoảng 5.000 token), Jarvis chỉ nạp server liên quan tới từng yêu cầu. Cách này kém chính xác hơn, nên hãy dùng `only` để chọn những công cụ bạn cần.
+
 ### Hành động nhạy cảm
 
 Giọng nói có thể bị nghe nhầm và model nhỏ có thể sai, nên có ba mức:
 
 | Mức | Gồm | Jarvis làm gì |
 | --- | --- | --- |
-| Hỏi | Chạy lệnh, thêm lịch hay nhắc việc, di chuyển, bỏ vào Thùng rác, đọc bộ nhớ tạm, xem file có tên giống mật khẩu hay khóa, mở địa chỉ web, tìm trên Google hay ghi nhớ lâu dài sau khi đã đọc file, lịch, màn hình hoặc kết quả web; tự tìm web sau khi đã đọc nội dung riêng tư | Hiện nguyên văn trên HUD, chờ bạn bấm **Approve** |
+| Hỏi | Chạy lệnh, dùng công cụ MCP chưa có trong `allow`, thêm lịch hay nhắc việc, di chuyển, bỏ vào Thùng rác, đọc bộ nhớ tạm, xem file có tên giống mật khẩu hay khóa, mở địa chỉ web, tìm trên Google hay ghi nhớ lâu dài sau khi đã đọc file, lịch, màn hình hoặc kết quả web; tự tìm web sau khi đã đọc nội dung riêng tư | Hiện nguyên văn trên HUD, chờ bạn bấm **Approve** |
 | Cảnh báo | Lệnh xóa, ghi đè, dùng mạng, chạy script, cài phần mềm, đổi cài đặt; mở file không phải tài liệu, ảnh, nhạc hay phim thông thường; xóa cả thư mục | Khung đỏ nêu rõ rủi ro, nút **Approve** chờ 2 giây mới bấm được |
 | Chặn | `sudo`, xóa thư mục cá nhân hay thư mục chính, xóa ổ đĩa, tắt bảo mật, đọc khóa SSH hay Keychain, tải mã về chạy thẳng, sửa cài đặt của chính Jarvis | Từ chối, không hiện nút duyệt |
 
@@ -133,8 +169,7 @@ Chép `jarvis.example.toml` thành `jarvis.toml`, hoặc dùng biến môi trư�
 - Whisper `small` nghe tiếng Việt chưa thật chuẩn, nhất là câu ngắn và tên riêng, và đôi khi bỏ sót chữ "Jarvis". `large-v3-turbo` là lựa chọn nặng hơn nhưng chính xác hơn.
 - Ngắt lời dựa vào khả năng khử tiếng vọng của trình duyệt; loa to hoặc phòng vang có thể làm Jarvis tự khựng lại rồi đọc tiếp.
 - Sau khi bị ngắt lời, Jarvis không biết bạn đã nghe tới câu nào.
-- Jarvis chỉ nghe khi trang HUD đang mở.
-- Hẹn giờ và bản tin chỉ được đọc lên khi có trang HUD đang mở.
+- Jarvis chỉ nghe và báo hẹn giờ khi trang HUD đang mở, hoặc khi ứng dụng trên thanh menu đang chạy. Đừng mở cả hai cùng lúc: cả hai sẽ cùng nghe và cùng trả lời.
 - Jarvis chưa sửa hay xóa được mục trong lịch và Reminders.
 - Mới được thử thực tế trên macOS (Apple Silicon). CI chạy test trên cả Linux; Windows chưa được thử.
 
@@ -145,6 +180,7 @@ Chép `jarvis.example.toml` thành `jarvis.toml`, hoặc dùng biến môi trư�
 - `get_weather` và bản tin gửi tên thành phố tới Open-Meteo.
 - Lệnh shell bạn duyệt có thể gửi dữ liệu đi, tùy lệnh.
 - `look_up`, nếu bạn bật `search`, gửi câu tìm kiếm tới dịch vụ bạn chọn. Model tự viết câu này và có thể dùng điều bạn vừa nói hoặc đã nhờ ghi nhớ.
+- Server MCP nhận những gì Jarvis gửi khi gọi công cụ của chúng.
 - `search_web` và `open_website` mở trình duyệt của bạn.
 - Khi dùng giọng của trình duyệt, một số giọng được xử lý trên máy chủ của hãng.
 

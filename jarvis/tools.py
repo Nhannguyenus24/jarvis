@@ -24,6 +24,7 @@ import psutil
 
 from .config import Config
 from .guard import ActionLog, Ask, Blocked
+from .mcp_servers import Hub
 from .schedule import Schedule, describe_repeat, next_run, parse_repeat, parse_time
 
 REGISTRY: dict[str, tuple[Callable, dict]] = {}
@@ -82,11 +83,14 @@ async def _nowhere(title: str, **content) -> None:
 class Toolbox:
     """Shared state for tools, and the single place they are executed."""
 
-    def __init__(self, memory: Memory, config: Config | None = None, schedule: Schedule | None = None, look=None):
+    def __init__(self, memory: Memory, config: Config | None = None, schedule: Schedule | None = None, look=None,
+                 mcp: Hub | None = None):
         self.memory, self.config = memory, config or Config()
         self.allow_commands = self.config.allow_commands
         self.schedule = schedule or Schedule(memory.path.parent / "schedule.json")
         self.look: Callable[[str, bytes], Awaitable[str]] | None = look  # question, JPEG -> answer
+        self.mcp = mcp or Hub()
+        self.chosen: list[str] = []  # MCP servers whose tools this conversation uses
         self.show: Callable[..., Awaitable[None]] = _nowhere
         self.approve: Callable[[Ask], Awaitable[bool]] | None = None
         self.log = ActionLog(memory.path.parent / "actions.log")
@@ -99,6 +103,7 @@ class Toolbox:
         box = copy.copy(self)
         box.show, box.approve = show, approve
         box.read_content = box.read_private = False
+        box.chosen = []
         return box
 
     @property
@@ -107,15 +112,25 @@ class Toolbox:
         hidden |= set() if self.allow_commands else {"run_command"}
         hidden |= set() if self.look else {"look_at_screen"}
         hidden |= {"look_up"} if self.config.search == "browser" else set()
-        return [schema for name, (_, schema) in REGISTRY.items() if name not in hidden]
+        return [schema for name, (_, schema) in REGISTRY.items() if name not in hidden] + self.mcp.schemas(self.chosen)
+
+    def prepare(self, text: str) -> bool:
+        """Load the MCP tools a request seems to need. True if there are any."""
+        about = self.mcp.about(text)
+        self.choose(about)
+        return bool(about)
+
+    def choose(self, servers) -> None:
+        self.chosen += sorted(set(servers) - set(self.chosen))
 
     def new_turn(self) -> None:
         self.asked, self.denied = 0, False
 
     async def _guard(self, name: str, args: dict) -> str | None:
         """Ask for approval where needed. Returns why the call must not go ahead."""
+        server = self.mcp.find(name)
         try:
-            ask = CONFIRM[name](**args) if name in CONFIRM else None
+            ask = server.ask(name, args) if server else CONFIRM[name](**args) if name in CONFIRM else None
         except Blocked as e:
             self.log.write(name, json.dumps(args, ensure_ascii=False), "blocked")
             return f"Error: {e}. Do not try another way."
@@ -153,6 +168,19 @@ class Toolbox:
         return "Error: no more sensitive actions in this request. Tell the user what is left."
 
     async def call(self, name: str, args: dict) -> str:
+        if name == "load_tools":
+            if (group := args.get("group")) not in self.mcp.servers:
+                return "Error: no such group. Groups: " + ", ".join(self.mcp.servers)
+            self.choose([group])
+            return f"The {group} tools are now available. Call the one that fits the request."
+        if server := self.mcp.find(name):
+            try:
+                if refusal := await self._guard(name, args):
+                    return refusal
+                self.read_content = self.read_private = True
+                return await server.call(name, args)
+            except Exception as e:
+                return f"Error: {type(e).__name__}: {e}"
         if (name not in REGISTRY or (name == "run_command" and not self.allow_commands)
                 or (name == "look_up" and self.config.search == "browser")):
             return f"Error: unknown tool {name}"
