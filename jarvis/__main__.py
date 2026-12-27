@@ -14,6 +14,7 @@ from .access import address, open_page, private_link
 from .config import Config, create_speaker, load
 from .llm import Ollama
 from .tts import download_kokoro
+from .turns import SmartTurn
 
 
 def setup(config: Config) -> int:
@@ -29,6 +30,9 @@ def setup(config: Config) -> int:
     if config.tts in ("auto", "kokoro") and importlib.util.find_spec("kokoro_onnx"):
         print("Fetching the Kokoro voices from GitHub ...")
         download_kokoro(config.data_path / "models")
+    if config.smart_turn:
+        print("Fetching Smart Turn from Hugging Face ...")
+        SmartTurn(config.data_path / "models").download()
     print("All set. Start with: jarvis")
     return 0
 
@@ -60,6 +64,9 @@ def doctor(config: Config) -> int:
         report("Voice", True, speaker.backend)
     except Exception as e:
         report("Voice", False, str(e))
+    turns = SmartTurn(config.data_path / "models")
+    if config.smart_turn:  # optional: without it, a fixed pause ends a sentence
+        report("End of turn", True, "smart turn v3.2" if turns.installed else "fixed pause; for Smart Turn run: jarvis setup")
     return 0 if ok else 1
 
 

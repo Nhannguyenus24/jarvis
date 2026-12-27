@@ -1,7 +1,6 @@
 """Text to speech: Kokoro if installed, else macOS `say`, else the browser speaks."""
 
 import asyncio
-import hashlib
 import importlib.util
 import io
 import logging
@@ -13,8 +12,9 @@ import threading
 import wave
 from pathlib import Path
 
-import httpx
 import numpy as np
+
+from .models import fetch
 
 log = logging.getLogger("jarvis")
 
@@ -72,21 +72,8 @@ def kokoro_installed(models: Path) -> bool:
 
 
 def download_kokoro(models: Path) -> None:
-    models.mkdir(parents=True, exist_ok=True)
     for name, sha in KOKORO_FILES.items():
-        target, part = models / name, models / f"{name}.part"
-        if target.is_file():
-            continue
-        digest = hashlib.sha256()
-        with httpx.stream("GET", KOKORO_URL + name, follow_redirects=True, timeout=60) as r, part.open("wb") as f:
-            r.raise_for_status()
-            for chunk in r.iter_bytes():
-                digest.update(chunk)
-                f.write(chunk)
-        if digest.hexdigest() != sha:
-            part.unlink()
-            raise RuntimeError(f"{name} is damaged or was changed: checksum mismatch")
-        part.replace(target)
+        fetch(KOKORO_URL + name, models / name, sha)
 
 
 class Kokoro:

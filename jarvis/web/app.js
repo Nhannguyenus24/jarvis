@@ -14,6 +14,7 @@ if (linked) {
   history.replaceState(null, "", location.pathname);
 }
 let ws, turn = 0, reply = null, busy = false, transcribing = false, hearing = false, capturing = false;
+let bargeIn = false, over = false; // over: the user started while Jarvis was talking
 
 const voice = new Voice(() => {
   send({ type: "spoken" });
@@ -23,20 +24,36 @@ const mic = new Microphone(
   (pcm, ptt) => {
     capturing = false;
     if (pcm && ws?.readyState === WebSocket.OPEN) {
-      send({ type: "audio", ptt, speaking: voice.playing });
+      send({ type: "audio", ptt, speaking: over || voice.playing });
       ws.send(pcm);
       transcribing = true;
+    } else {
+      voice.release();
     }
+    over = false;
     refresh();
   },
-  () => { capturing = true; refresh(); },
+  () => {
+    capturing = true;
+    over = voice.playing;
+    if (bargeIn) voice.hold(); // the server decides what it was: a request, or nothing
+    refresh();
+  },
   () => recover(),
 );
+
+mic.talkingOver = () => bargeIn && voice.playing;
+
+// Nothing was asked, so Jarvis carries on, unless the user is already talking again.
+function carryOn() {
+  transcribing = false;
+  if (!capturing) voice.release();
+}
 
 function state() {
   if (ws?.readyState !== WebSocket.OPEN) return "offline";
   if (capturing) return "listening";
-  if (voice.playing) return "speaking";
+  if (voice.playing && !voice.held) return "speaking";
   if ($("approvals").childElementCount) return "approval";
   if (busy) return "thinking";
   if (transcribing) return "transcribing";
@@ -82,7 +99,20 @@ function gauge(name, value, warnHigh = true) {
 const handlers = {
   hello(e) {
     $("engine").textContent = [e.model, e.stt, e.tts].filter(Boolean).join(" / ");
+    bargeIn = e.barge_in;
+    mic.onPause = e.smart_turn ? (id, pcm) => {
+      send({ type: "pause", id });
+      ws.send(pcm);
+    } : null;
     refresh(readyHint());
+  },
+  pause(e) { mic.judge(e.id, e.finished); },
+  stopped(e) {
+    voice.stop();
+    turn = e.turn;
+    busy = transcribing = false;
+    line("user", e.text);
+    refresh("");
   },
   stats(e) {
     gauge("cpu", e.cpu);
@@ -179,14 +209,20 @@ const handlers = {
     document.getElementById(`approval-${e.id}`)?.remove();
     refresh();
   },
-  speech(e) { voice.enqueue(e); refresh(); },
+  speech(e) {
+    voice.enqueue(e);
+    if (capturing && bargeIn) voice.hold(); // do not start talking over the user
+    refresh();
+  },
   done() { busy = false; refresh(); },
   ignored(e) {
-    transcribing = false;
-    refresh(e.text ? `Heard “${e.text}”. Start with “Jarvis” to address me.` : "");
+    if (e.echo) mic.heardItself();
+    const talking = voice.playing;
+    carryOn();
+    refresh(talking ? undefined : e.text ? `Heard “${e.text}”. Start with “Jarvis” to address me.` : "");
   },
   error(e) {
-    transcribing = false;
+    carryOn();
     line("error", e.text);
     refresh();
   },
@@ -201,7 +237,9 @@ function connect() {
     handlers[e.type]?.(e);
   };
   ws.onclose = ({ code }) => {
-    busy = transcribing = false;
+    busy = false;
+    carryOn();
+    mic.onPause = null;
     $("approvals").replaceChildren();
     turn = 0;
     if (code === 4401) {
@@ -231,7 +269,10 @@ async function setListening(on) {
     return on && setListening(false);
   }
   mic.handsFree = hearing;
-  if (!hearing) capturing = false;
+  if (!hearing) {
+    capturing = over = false;
+    voice.release();
+  }
   refresh(readyHint());
 }
 
@@ -255,7 +296,8 @@ async function recover() {
   if (!hearing || recovering) return;
   recovering = true;
   await mic.close();
-  capturing = false;
+  capturing = over = false;
+  voice.release();
   refresh("Microphone lost. Reconnecting.");
   while (hearing) {
     try {

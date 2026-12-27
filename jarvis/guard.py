@@ -83,7 +83,7 @@ WARNINGS = [(re.compile(p, re.I), why) for p, why in [
 
 _SECRET_FILE = re.compile(
     r"passwo?r?d|passphrase|secret|credential|recovery|seed.?phrase|wallet|private.?key|mật.?khẩu"
-    r"|^id_(?:rsa|dsa|ecdsa|ed25519)|\.(?:pem|key|p12|pfx|kdbx?|keychain(?:-db)?|jks|ovpn)$", re.I)
+    r"|^jarvis\.toml$|^id_(?:rsa|dsa|ecdsa|ed25519)|\.(?:pem|key|p12|pfx|kdbx?|keychain(?:-db)?|jks|ovpn)$", re.I)
 
 
 def check_command(command: str) -> Ask:
