@@ -15,13 +15,16 @@ import sys
 import time
 import webbrowser
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote_plus, urlparse
 
 import httpx
 import psutil
 
+from .config import Config
 from .guard import ActionLog, Ask, Blocked
+from .schedule import Schedule, describe_repeat, next_run, parse_repeat, parse_time
 
 REGISTRY: dict[str, tuple[Callable, dict]] = {}
 # Tool name -> (args -> what to approve, or None if this call is harmless)
@@ -29,9 +32,10 @@ CONFIRM: dict[str, Callable[..., Ask | None]] = {}
 # Tools that can carry text out of this session; they ask once private content was read.
 LEAVES_SESSION = {"open_website": "Open this address", "search_web": "Search Google for",
                   "remember": "Remember this permanently"}
-ALWAYS_ASK = {"move_file", "trash_file", "run_command", "read_clipboard"}  # pointless without a page to ask on
+ALWAYS_ASK = {"move_file", "trash_file", "run_command", "read_clipboard", "add_event", "add_reminder"}  # pointless without a page to ask on
 MAX_APPROVALS = 3  # per request
-READS_CONTENT = {"show_file", "read_clipboard", "run_command", "find_files", "list_folder"}
+READS_CONTENT = {"show_file", "read_clipboard", "run_command", "find_files", "list_folder", "get_agenda", "briefing",
+                 "look_at_screen"}
 
 
 def tool(params: dict | None = None, optional: tuple[str, ...] = (), platform: str | None = None,
@@ -78,9 +82,11 @@ async def _nowhere(title: str, **content) -> None:
 class Toolbox:
     """Shared state for tools, and the single place they are executed."""
 
-    def __init__(self, memory: Memory, notify: Callable[[str], Awaitable[None]], allow_commands: bool = True):
-        self.memory, self.notify, self.allow_commands = memory, notify, allow_commands
-        self.tasks: set[asyncio.Task] = set()
+    def __init__(self, memory: Memory, config: Config | None = None, schedule: Schedule | None = None, look=None):
+        self.memory, self.config = memory, config or Config()
+        self.allow_commands = self.config.allow_commands
+        self.schedule = schedule or Schedule(memory.path.parent / "schedule.json")
+        self.look: Callable[[str, bytes], Awaitable[str]] | None = look  # question, JPEG -> answer
         self.show: Callable[..., Awaitable[None]] = _nowhere
         self.approve: Callable[[Ask], Awaitable[bool]] | None = None
         self.log = ActionLog(memory.path.parent / "actions.log")
@@ -96,7 +102,10 @@ class Toolbox:
 
     @property
     def schemas(self) -> list[dict]:
-        return [schema for name, (_, schema) in REGISTRY.items() if (self.approve or name not in ALWAYS_ASK) and (self.allow_commands or name != "run_command")]
+        hidden = set() if self.approve else set(ALWAYS_ASK)
+        hidden |= set() if self.allow_commands else {"run_command"}
+        hidden |= set() if self.look else {"look_at_screen"}
+        return [schema for name, (_, schema) in REGISTRY.items() if name not in hidden]
 
     def new_turn(self) -> None:
         self.asked, self.denied = 0, False
@@ -130,6 +139,9 @@ class Toolbox:
             finally:
                 self.log.write(name, ask.action, decision)
             if decision == "approved":
+                # Meanwhile a file may have moved, or "tomorrow" may have become today.
+                if name in CONFIRM and ((now := CONFIRM[name](**args)) is None or now.action != ask.action):
+                    return "Error: this changed while waiting for approval. Ask the user to try again"
                 return None
             self.denied = True
             return "Error: the user did not approve this. Do not try it again or another way."
@@ -168,23 +180,37 @@ def system_stats() -> dict:
     return stats
 
 
-@tool({"city": {"type": "string", "description": "City name, e.g. Hanoi"}})
-async def get_weather(box, city: str):
-    """Current weather and today's forecast for a city."""
+async def _weather(city: str) -> tuple[dict, dict] | None:
+    """The place and its forecast, or None when there is no such city."""
     async with httpx.AsyncClient(timeout=10) as http:
         r = await http.get("https://geocoding-api.open-meteo.com/v1/search", params={"name": city, "count": 1})
         r.raise_for_status()
         places = r.json().get("results")
         if not places:
-            return f"Error: no city named {city}"
-        place = places[0]
+            return None
         r = await http.get("https://api.open-meteo.com/v1/forecast", params={
-            "latitude": place["latitude"], "longitude": place["longitude"], "timezone": "auto", "forecast_days": 1,
+            "latitude": places[0]["latitude"], "longitude": places[0]["longitude"], "timezone": "auto", "forecast_days": 1,
             "current": "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,cloud_cover,wind_speed_10m",
             "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
         })
         r.raise_for_status()
-    data = r.json()
+        return places[0], r.json()
+
+
+async def forecast(city: str) -> dict | None:
+    if (found := await _weather(city)) is None:
+        return None
+    place, daily = found[0], found[1]["daily"]
+    return {"name": place["name"], "low": daily["temperature_2m_min"][0], "high": daily["temperature_2m_max"][0],
+            "rain": daily["precipitation_probability_max"][0] or 0}
+
+
+@tool({"city": {"type": "string", "description": "City name, e.g. Hanoi"}})
+async def get_weather(box, city: str):
+    """Current weather and today's forecast for a city."""
+    if (found := await _weather(city)) is None:
+        return f"Error: no city named {city}"
+    place, data = found
     values = {k: v for k, v in data["current"].items() if k not in ("time", "interval")}
     units = data["current_units"] | data["daily_units"]
     values |= {k: v[0] for k, v in data["daily"].items() if k != "time"}
@@ -194,24 +220,60 @@ async def get_weather(box, city: str):
     )
 
 
+UNITS = {"seconds": 1, "minutes": 60, "hours": 3600}
+
+
 @tool({
-    "minutes": {"type": "number", "description": "Delay in minutes; 0.5 is 30 seconds"},
+    "amount": {"type": "number", "description": "How many, exactly as the user said it"},
+    "unit": {"type": "string", "enum": list(UNITS)},
     "message": {"type": "string", "description": "What to announce, in the language you are told to reply in"},
 })
-async def set_timer(box, minutes: float, message: str):
-    """Set a timer or reminder that is announced aloud after a delay."""
-    minutes = float(minutes)
-    if not 0 < minutes <= 24 * 60:
-        return "Error: minutes must be between 0 and 1440"
+async def set_timer(box, amount: float, unit: str, message: str):
+    """Set a timer that is announced aloud after a delay, for "in 10 minutes"."""
+    if unit not in UNITS:
+        return "Error: unit must be seconds, minutes or hours"
+    seconds = float(amount) * UNITS[unit]
+    if not 0 < seconds <= 24 * 3600:
+        return "Error: a timer can be at most 24 hours. Use set_routine for later"
+    box.schedule.add(message, time.time() + seconds)
+    return f"Timer set for {float(amount):g} {unit} from now. It has not gone off yet."
 
-    async def ring():
-        await asyncio.sleep(minutes * 60)
-        await box.notify(message)
 
-    task = asyncio.create_task(ring())
-    box.tasks.add(task)
-    task.add_done_callback(box.tasks.discard)
-    return f"Timer set for {minutes:g} minutes. It is lost if Jarvis is shut down."
+@tool({
+    "time": {"type": "string", "description": "24-hour time, HH:MM"},
+    "repeat": {"type": "string", "description": "once, every day, weekdays, weekends, or names of days"},
+    "message": {"type": "string", "description": "What to announce, or exactly \"briefing\" for the daily briefing"},
+})
+async def set_routine(box, time: str, repeat: str, message: str):
+    """Have Jarvis announce something aloud at a clock time, usually repeatedly, such as every weekday at 8."""
+    hour, minute = parse_time(time)
+    clock, days = f"{hour:02}:{minute:02}", parse_repeat(repeat)
+    at = next_run(clock, days, datetime.now())
+    box.schedule.add(message, at, clock, days)
+    return f"Set: {message}, {describe_repeat(days)} at {clock}. First on {datetime.fromtimestamp(at):%A %Y-%m-%d}."
+
+
+@tool()
+async def list_routines(box):
+    """List the timers and routines that are set."""
+    items = sorted(box.schedule.items, key=lambda i: i["at"])
+    if not items:
+        return "None are set."
+    lines = [f"#{i['id']} {i['message']}: {describe_repeat(i['days'])}, "
+             f"next {datetime.fromtimestamp(i['at']):%A %d %B at %H:%M}" for i in items]
+    await box.show("Timers and routines", text="\n".join(f"- {x}" for x in lines))
+    return "\n".join(lines)
+
+
+@tool({"which": {"type": "string", "description": "Its number, or a word from its message"}})
+async def cancel_routine(box, which: str):
+    """Cancel a timer or routine."""
+    found = box.schedule.find(which)
+    if len(found) != 1:
+        return ("Error: " + ("several match" if found else "no such timer or routine") + ". Set now: "
+                + ("; ".join(f"#{i['id']} {i['message']}" for i in box.schedule.items) or "none"))
+    box.schedule.remove(found[0])
+    return f"Cancelled: {found[0]['message']}"
 
 
 @tool({"fact": {"type": "string", "description": "One short, self-contained fact"}})
@@ -261,13 +323,13 @@ async def capture(proc: asyncio.subprocess.Process, seconds: float, limit: int =
     return kept.decode(errors="replace").strip()
 
 
-async def _run(*cmd: str) -> str:
+async def _run(*cmd: str, seconds: float = 20) -> str:
     proc = await asyncio.create_subprocess_exec(
         *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
     try:
         # macOS may open a dialog, such as a permission prompt, and wait for it.
-        out = await capture(proc, 20)
+        out = await capture(proc, seconds)
     except TimeoutError:
         return "Error: no response. macOS may be waiting for a permission or an answer on screen"
     finally:
@@ -291,4 +353,4 @@ async def set_volume(box, percent: int):
     return await _run("osascript", "-e", f"set volume output volume {max(0, min(100, int(percent)))}")
 
 
-from . import computer  # noqa: E402,F401  (registers the tools that control the computer)
+from . import agenda, computer  # noqa: E402,F401  (registers their tools)

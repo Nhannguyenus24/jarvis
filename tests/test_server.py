@@ -1,6 +1,7 @@
 """End-to-end over a real WebSocket, with the models replaced by fakes."""
 
 import asyncio
+import contextlib
 import time
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ from starlette.websockets import WebSocketDisconnect
 from jarvis.access import access_key, open_page
 from jarvis.config import Config
 from jarvis.guard import Ask
+from jarvis.schedule import Schedule
 from jarvis.server import Services, Session, create_app
 from jarvis.tts import Speaker
 
@@ -50,7 +52,7 @@ class FakeSTT:
 
 @pytest.fixture
 def rig(tmp_path):
-    config = Config(data_dir=str(tmp_path))
+    config = Config(data_dir=str(tmp_path), alerts=False)
     services = Services(config, FakeLLM(), FakeSTT(), Speaker("browser", "", "", 0))
     with TestClient(create_app(config, services, warm_up=False), base_url="http://localhost") as client:
         with client.websocket_connect("ws://localhost/ws") as ws:
@@ -212,6 +214,55 @@ def test_a_new_request_withdraws_a_pending_approval(rig):
 def test_no_risky_tools_when_reachable_from_the_network(tmp_path):
     services = Services(Config(data_dir=str(tmp_path), host="0.0.0.0"), FakeLLM(), FakeSTT(), Speaker("browser", "", "", 0))
     assert "run_command" not in {s["function"]["name"] for s in Session(None, services).tools.schemas}
+
+
+def test_timers_wait_for_a_page_and_are_announced_once(tmp_path):
+    config = Config(data_dir=str(tmp_path), alerts=False)
+    Schedule(tmp_path / "schedule.json").add("tea", time.time() - 3600)  # it came due while Jarvis was off
+    services = Services(config, FakeLLM(), FakeSTT(), Speaker("browser", "", "", 0))
+    with TestClient(create_app(config, services, warm_up=False), base_url="http://localhost") as client:
+        time.sleep(0.2)
+        assert len(services.schedule.items) == 1  # nobody to tell yet
+        with client.websocket_connect("ws://localhost/ws") as ws:
+            ws.send_json({"type": "auth", "key": services.key})
+            late = of(until(ws, "speech"), "notice")[0]["text"]
+            assert late.startswith("This was due at") and late.endswith("tea")
+            services_loop_call((ws, services, client), lambda: services.tools.call("set_timer", {"amount": 0.2, "unit": "seconds", "message": "eggs"}))
+            assert of(until(ws, "speech"), "notice")[0]["text"] == "eggs"
+    assert services.schedule.items == []
+
+
+def test_a_scheduled_briefing_is_shown_and_spoken(rig, monkeypatch):
+    ws, services, _ = rig
+
+    async def text(config):
+        return "Good morning, sir.", "## Events"
+
+    monkeypatch.setattr("jarvis.server.briefing_text", text)
+    services_loop_call(rig, lambda: services.announce({"message": "Briefing", "at": 0}, True))
+    events = until(ws, "speech")
+    assert of(events, "show")[0]["title"] == "Briefing" and events[-1]["text"] == "Good morning, sir."
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_a_low_battery_is_mentioned_once(rig, monkeypatch, quiet):
+    ws, services, _ = rig
+    stats = {"cpu": 1, "memory": 1, "disk": 1, "battery": 15, "charging": False}
+    monkeypatch.setattr("jarvis.server.system_stats", lambda: stats)
+    monkeypatch.setattr(Config, "is_quiet", lambda *_: quiet)
+    services.warned.clear()
+
+    async def watch():
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(services.keep_watch(0.01), 0.3)
+        await services.notify("end", aloud=False)
+
+    services_loop_call(rig, watch)
+    events = until(ws, "notice")
+    while events[-1]["text"] != "end":
+        events += until(ws, "notice")
+    assert [e["text"] for e in of(events, "notice")] == ["The battery is at 15% and not charging.", "end"]
+    assert bool(of(events, "speech")) != quiet
 
 
 def test_foreign_pages_are_rejected(rig):

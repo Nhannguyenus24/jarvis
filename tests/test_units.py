@@ -9,7 +9,7 @@ import psutil
 import pytest
 
 from jarvis import computer, tools
-from jarvis.config import load
+from jarvis.config import Config, load
 from jarvis.guard import Blocked, check_command, check_folder
 from jarvis.stt import EXAMPLES, check_file, is_echo
 from jarvis.tools import Memory, Toolbox
@@ -64,8 +64,8 @@ def test_config_precedence(tmp_path):
         load(f, {})
 
 
-def box(tmp_path, notify=None):
-    return Toolbox(Memory(tmp_path / "m.json"), notify)
+def box(tmp_path, **settings):
+    return Toolbox(Memory(tmp_path / "m.json"), Config(data_dir=str(tmp_path), **settings))
 
 
 def test_memory_persists(tmp_path):
@@ -81,7 +81,9 @@ def test_bad_calls_become_errors_and_unsafe_urls_never_open(tmp_path, monkeypatc
     monkeypatch.setattr(tools.webbrowser, "open", lambda u: opened.append(u) or True)
     b = box(tmp_path)
     for name, args in [("nope", {}), ("remember", {}), ("open_website", {"url": "file:///etc/passwd"}),
-                       ("set_timer", {"minutes": -1, "message": "x"})]:
+                       ("set_timer", {"amount": -1, "unit": "minutes", "message": "x"}),
+                       ("set_timer", {"amount": 1, "unit": "days", "message": "x"}),
+                       ("set_timer", {"amount": 25, "unit": "hours", "message": "x"})]:
         assert asyncio.run(b.call(name, args)).startswith("Error")
     assert opened == []
     asyncio.run(b.call("open_website", {"url": "example.com"}))
@@ -322,20 +324,6 @@ def test_applescript_values_cannot_become_code():
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS applications")
 def test_quitting_an_unknown_app_fails_without_a_dialog(tmp_path):
     assert asyncio.run(box(tmp_path).call("quit_app", {"name": "NoSuchAppXyz"})) == "Error: no application named NoSuchAppXyz"
-
-
-def test_timer_notifies(tmp_path):
-    async def go():
-        rung = []
-
-        async def notify(m):
-            rung.append(m)
-
-        await box(tmp_path, notify).call("set_timer", {"minutes": 0.001, "message": "tea"})
-        await asyncio.sleep(0.2)
-        return rung
-
-    assert asyncio.run(go()) == ["tea"]
 
 
 def test_whisper_echoing_its_prompt_is_not_a_command():
