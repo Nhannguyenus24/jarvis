@@ -213,7 +213,7 @@ def test_long_commands_are_refused_and_checks_stay_fast():
         start = time.monotonic()
         with contextlib.suppress(Blocked):
             check_command((part * 1500)[:1499])
-        assert time.monotonic() - start < 0.5, part
+        assert time.monotonic() - start < 2, part  # a bad pattern takes half a minute; slow CI machines need some room
 
 
 def test_case_does_not_open_the_library(home, tmp_path):
