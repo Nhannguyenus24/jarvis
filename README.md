@@ -38,7 +38,11 @@ python3 -m venv .venv
 | Rảnh tay | Jarvis tự nghe khi trang mở (lần đầu trình duyệt sẽ hỏi quyền micro). Chỉ cần nói "Jarvis, mấy giờ rồi?". Trong 20 giây sau câu trả lời, nói tiếp không cần gọi tên. |
 | Nhấn giữ | Giữ **Space** khi nói, thả ra để gửi. |
 | Gõ chữ | Nhập vào ô bên dưới. |
-| Ngắt lời | **Esc**, nút **Stop**, hoặc nói "Jarvis, ..." |
+| Ngắt lời | Cứ nói chen vào, không cần gọi tên. "Stop" để Jarvis im, câu khác để hỏi tiếp. Hoặc bấm **Esc**, nút **Stop**. |
+
+Khi bạn nói chen vào, Jarvis tạm dừng ngay. Nếu đó chỉ là tiếng ồn, "uh-huh" hay tiếng loa của chính nó, Jarvis đọc tiếp từ chỗ dừng. Người khác nói chuyện gần đó cũng có thể ngắt lời Jarvis; đặt `barge_in = false` nếu muốn phải gọi "Jarvis, ..." như trước. Đeo tai nghe thì ngắt lời chính xác nhất.
+
+Jarvis nghe ngữ điệu để biết bạn đã nói xong hay còn đang nghĩ, nhờ model nhỏ [Smart Turn](https://github.com/pipecat-ai/smart-turn) (9 MB, BSD-2-Clause). `jarvis setup` tự tải model này; nếu chưa có, Jarvis chờ im lặng 0,8 giây như trước.
 
 Nên dùng Chrome, Edge hoặc Safari. Firefox có thể không mở được micro ở 16 kHz.
 
@@ -52,7 +56,8 @@ Nên dùng Chrome, Edge hoặc Safari. Firefox có thể không mở được mi
 | Lệnh shell | Chạy lệnh bất kỳ, **luôn hỏi trước** |
 | Mỗi ngày | Lịch và Reminders (macOS; thêm mới thì hỏi trước), hẹn giờ, việc lặp lại như "every weekday at 8", bản tin sáng |
 | Nhìn màn hình (macOS) | Trả lời câu hỏi về thứ đang hiện trên màn hình, như "What's this error?" |
-| Khác | Thời tiết, ghi nhớ, mở web, tìm kiếm |
+| Web | Mở trang, mở kết quả Google; tìm rồi tự trả lời kèm nguồn (cần bật, xem dưới) |
+| Khác | Thời tiết, ghi nhớ |
 
 Giờ, pin, CPU, bộ nhớ và ổ đĩa được đưa sẵn vào ngữ cảnh mỗi lượt nên không cần công cụ. Lần đầu dùng một số việc, macOS sẽ hỏi quyền (Screen Recording, Accessibility, Automation) cho ứng dụng đang chạy Jarvis.
 
@@ -64,13 +69,33 @@ Giờ, pin, CPU, bộ nhớ và ổ đĩa được đưa sẵn vào ngữ cảnh
 - **Cảnh báo:** Jarvis tự nhắc khi pin yếu hoặc ổ đĩa gần đầy, chỉ hiện chữ trong giờ im lặng (`quiet_hours`). Tắt bằng `alerts = false`.
 - **Nhìn màn hình** cần một model Ollama biết đọc ảnh, ví dụ `ollama pull qwen3.5` (khoảng 6,6 GB), và quyền Screen Recording cho ứng dụng đang chạy Jarvis. Jarvis chỉ nhìn khi bạn hỏi, chỉ màn hình chính, không lưu ảnh, và không dùng model chạy trên cloud của Ollama. Tắt bằng `vision_model = "off"`.
 
+### Trả lời từ web
+
+Mặc định Jarvis chỉ mở trang kết quả Google cho bạn. Muốn Jarvis tự tìm, đọc kết quả rồi trả lời, chọn một dịch vụ trong `jarvis.toml`:
+
+| `search` | Cần gì | Câu tìm kiếm được gửi tới |
+| --- | --- | --- |
+| `"searxng"` | Tự chạy [SearXNG](https://docs.searxng.org), không cần tài khoản | Các máy tìm kiếm mà SearXNG dùng, từ địa chỉ mạng của bạn |
+| `"tavily"` | Khóa API trong `search_key` | [Tavily](https://tavily.com) |
+| `"brave"` | Khóa API trong `search_key` | [Brave Search](https://brave.com/search/api/) |
+
+Khóa cũng có thể đặt trong biến môi trường `JARVIS_SEARCH_KEY`. Cách chạy SearXNG bằng Docker, chỉ mở trên máy bạn:
+
+```bash
+mkdir -p ~/searxng
+printf 'use_default_settings: true\nsearch:\n  formats: [html, json]\nserver:\n  secret_key: "%s"\n' "$(openssl rand -hex 32)" > ~/searxng/settings.yml
+docker run -d --name searxng --restart unless-stopped -p 127.0.0.1:8888:8080 -v ~/searxng/settings.yml:/etc/searxng/settings.yml:ro searxng/searxng
+```
+
+Jarvis chỉ đọc đoạn trích trong kết quả, không tự mở các trang tìm được, nên câu trả lời có thể thiếu chi tiết. Nguồn luôn hiện trên HUD để bạn kiểm tra. Nội dung web do người lạ viết: sau khi đọc nó, Jarvis phải hỏi bạn trước khi mở địa chỉ hay ghi nhớ điều gì.
+
 ### Hành động nhạy cảm
 
 Giọng nói có thể bị nghe nhầm và model nhỏ có thể sai, nên có ba mức:
 
 | Mức | Gồm | Jarvis làm gì |
 | --- | --- | --- |
-| Hỏi | Chạy lệnh, thêm lịch hay nhắc việc, di chuyển, bỏ vào Thùng rác, đọc bộ nhớ tạm, xem file có tên giống mật khẩu hay khóa, mở địa chỉ web, tìm trên Google hay ghi nhớ lâu dài sau khi đã đọc file, lịch hoặc màn hình | Hiện nguyên văn trên HUD, chờ bạn bấm **Approve** |
+| Hỏi | Chạy lệnh, thêm lịch hay nhắc việc, di chuyển, bỏ vào Thùng rác, đọc bộ nhớ tạm, xem file có tên giống mật khẩu hay khóa, mở địa chỉ web, tìm trên Google hay ghi nhớ lâu dài sau khi đã đọc file, lịch, màn hình hoặc kết quả web; tự tìm web sau khi đã đọc nội dung riêng tư | Hiện nguyên văn trên HUD, chờ bạn bấm **Approve** |
 | Cảnh báo | Lệnh xóa, ghi đè, dùng mạng, chạy script, cài phần mềm, đổi cài đặt; mở file không phải tài liệu, ảnh, nhạc hay phim thông thường; xóa cả thư mục | Khung đỏ nêu rõ rủi ro, nút **Approve** chờ 2 giây mới bấm được |
 | Chặn | `sudo`, xóa thư mục cá nhân hay thư mục chính, xóa ổ đĩa, tắt bảo mật, đọc khóa SSH hay Keychain, tải mã về chạy thẳng, sửa cài đặt của chính Jarvis | Từ chối, không hiện nút duyệt |
 
@@ -106,6 +131,8 @@ Chép `jarvis.example.toml` thành `jarvis.toml`, hoặc dùng biến môi trư�
 ## Hạn chế đã biết
 
 - Whisper `small` nghe tiếng Việt chưa thật chuẩn, nhất là câu ngắn và tên riêng, và đôi khi bỏ sót chữ "Jarvis". `large-v3-turbo` là lựa chọn nặng hơn nhưng chính xác hơn.
+- Ngắt lời dựa vào khả năng khử tiếng vọng của trình duyệt; loa to hoặc phòng vang có thể làm Jarvis tự khựng lại rồi đọc tiếp.
+- Sau khi bị ngắt lời, Jarvis không biết bạn đã nghe tới câu nào.
 - Jarvis chỉ nghe khi trang HUD đang mở.
 - Hẹn giờ và bản tin chỉ được đọc lên khi có trang HUD đang mở.
 - Jarvis chưa sửa hay xóa được mục trong lịch và Reminders.
@@ -117,6 +144,7 @@ Chép `jarvis.example.toml` thành `jarvis.toml`, hoặc dùng biến môi trư�
 
 - `get_weather` và bản tin gửi tên thành phố tới Open-Meteo.
 - Lệnh shell bạn duyệt có thể gửi dữ liệu đi, tùy lệnh.
+- `look_up`, nếu bạn bật `search`, gửi câu tìm kiếm tới dịch vụ bạn chọn. Model tự viết câu này và có thể dùng điều bạn vừa nói hoặc đã nhờ ghi nhớ.
 - `search_web` và `open_website` mở trình duyệt của bạn.
 - Khi dùng giọng của trình duyệt, một số giọng được xử lý trên máy chủ của hãng.
 

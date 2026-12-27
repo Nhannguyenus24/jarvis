@@ -7,6 +7,7 @@ import json
 import logging
 import secrets
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -26,7 +27,8 @@ from .schedule import Schedule
 from .stt import SAMPLE_RATE, SpeechModelMissing
 from .tools import Memory, Toolbox, system_stats
 from .tts import SentenceSplitter, detect_language, speakable
-from .wake import extract_command
+from .turns import SmartTurn
+from .wake import extract_command, is_nod, is_own_voice, is_stop
 
 log = logging.getLogger("jarvis")
 WEB = Path(__file__).parent / "web"
@@ -54,12 +56,13 @@ def printable(text: str) -> str:
 
 
 class Services:
-    def __init__(self, config: Config, llm=None, stt=None, speaker=None):
+    def __init__(self, config: Config, llm=None, stt=None, speaker=None, turns=None):
         self.config = config
         self.key = access_key(config.data_path)
         self.llm = llm or Ollama(config.ollama_url, config.model, config.think, config.num_ctx)
         self.stt = stt or speech_to_text.create(config.stt_model, config.stt_device, config.language_list)
         self.speaker = speaker or create_speaker(config)
+        self.turns = turns or SmartTurn(config.data_path / "models")
         self.sessions: set[Session] = set()
         self.schedule = Schedule(config.data_path / "schedule.json")
         look = None if config.vision_model == "off" or not hasattr(self.llm, "look") else self.look
@@ -110,11 +113,17 @@ class Services:
                     await self.notify(text, aloud=not self.config.is_quiet(datetime.now()))
             await asyncio.sleep(every)
 
+    @property
+    def smart_turn(self) -> bool:
+        return self.config.smart_turn and self.turns.installed
+
     async def warm_up(self) -> None:
+        jobs = [("End-of-turn detection", asyncio.to_thread(self.turns.load))] if self.smart_turn else []
         for name, job in (
             ("Language model", self.llm.warm_up()),
             ("Speech recognition", asyncio.to_thread(self.stt.load)),
             ("Voice", asyncio.to_thread(self.speaker.load)),
+            *jobs,
         ):
             try:
                 await job
@@ -134,6 +143,7 @@ class Session:
         self.turn = 0
         self.task: asyncio.Task | None = None
         self.awake_until = 0.0
+        self.spoken: deque[str] = deque(maxlen=40)  # recent sentences, to recognise our own voice
         self.background: set[asyncio.Task] = set()
         self._send_lock = asyncio.Lock()
 
@@ -165,6 +175,7 @@ class Session:
         event = {"type": "speech", "turn": turn, "text": clean, "language": language}
         if wav:
             event["wav"] = base64.b64encode(wav).decode()
+        self.spoken.append(clean)
         await self.send(event)
 
     async def say(self, text: str, kind: str = "reply") -> None:
@@ -205,9 +216,19 @@ class Session:
                 log.exception("Transcription failed")
             await self.send({"type": "error", "text": str(e)})
             return
+        if text and while_speaking and is_own_voice(text, self.spoken):
+            await self.send({"type": "ignored", "text": text, "echo": True})
+            return
         command = extract_command(text) if text else None
-        if command is None and text and (push_to_talk or awake):
+        # Talking over Jarvis needs no name. But a chance remark must not throw away
+        # a request that is waiting for approval.
+        interrupts = while_speaking and self.s.config.barge_in and not self.approvals and not is_nod(text)
+        if command is None and text and (push_to_talk or awake or interrupts):
             command = text
+        if command and is_stop(command) and (while_speaking or self.task and not self.task.done()):
+            await self.stop()
+            await self.send({"type": "stopped", "turn": self.turn, "text": text})
+            return
         if command is None:
             await self.send({"type": "ignored", "text": text})
             return
@@ -221,6 +242,20 @@ class Session:
             await self.send({"type": "done", "turn": self.turn})
             return
         await self.start(command)
+
+    async def stop(self) -> None:
+        await self.cancel()
+        self.turn += 1
+        self.stay_awake()
+
+    async def judge(self, pcm: bytes, pause: object) -> None:
+        """The user fell silent: are they done, or thinking?"""
+        try:
+            finished = await asyncio.to_thread(self.s.turns.finished, pcm)
+        except Exception as e:  # the page then waits the usual time
+            log.warning("End-of-turn detection failed: %s", e)
+            return
+        await self.send({"type": "pause", "id": pause, "finished": finished})
 
     async def start(self, text: str) -> None:
         await self.cancel()
@@ -271,14 +306,20 @@ class Session:
         self.spawn(self.telemetry())
         await self.send({"type": "hello", "model": self.s.config.model, "stt": getattr(self.s.stt, "label", ""),
                          "tts": self.s.speaker.backend, "tools": [t["function"]["name"] for t in self.tools.schemas],
-                         "sample_rate": SAMPLE_RATE})
+                         "sample_rate": SAMPLE_RATE, "smart_turn": self.s.smart_turn,
+                         "barge_in": self.s.config.barge_in})
         meta: dict = {}
         while True:
             message = await self.ws.receive()
             if message["type"] == "websocket.disconnect":
                 return
             if (pcm := message.get("bytes")) is not None:
-                if len(pcm) <= MAX_AUDIO:
+                if len(pcm) > MAX_AUDIO:
+                    pass
+                elif meta.get("type") == "pause":
+                    if self.s.smart_turn:
+                        self.spawn(self.judge(pcm, meta.get("id")))
+                else:
                     self.spawn(self.hear(pcm, bool(meta.get("ptt")), bool(meta.get("speaking"))))
                 meta = {}
                 continue
@@ -287,7 +328,7 @@ class Session:
                 kind = event["type"]
             except (ValueError, KeyError, TypeError):
                 continue
-            if kind == "audio":  # describes the binary frame that follows
+            if kind in ("audio", "pause"):  # describes the binary frame that follows
                 meta = event
             elif kind == "text" and str(event.get("text", "")).strip():
                 await self.start(str(event["text"]).strip()[:4000])

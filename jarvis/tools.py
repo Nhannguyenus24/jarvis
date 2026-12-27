@@ -31,11 +31,11 @@ REGISTRY: dict[str, tuple[Callable, dict]] = {}
 CONFIRM: dict[str, Callable[..., Ask | None]] = {}
 # Tools that can carry text out of this session; they ask once private content was read.
 LEAVES_SESSION = {"open_website": "Open this address", "search_web": "Search Google for",
-                  "remember": "Remember this permanently"}
+                  "look_up": "Search the web for", "remember": "Remember this permanently"}
 ALWAYS_ASK = {"move_file", "trash_file", "run_command", "read_clipboard", "add_event", "add_reminder"}  # pointless without a page to ask on
 MAX_APPROVALS = 3  # per request
 READS_CONTENT = {"show_file", "read_clipboard", "run_command", "find_files", "list_folder", "get_agenda", "briefing",
-                 "look_at_screen"}
+                 "look_at_screen", "look_up"}
 
 
 def tool(params: dict | None = None, optional: tuple[str, ...] = (), platform: str | None = None,
@@ -91,13 +91,14 @@ class Toolbox:
         self.approve: Callable[[Ask], Awaitable[bool]] | None = None
         self.log = ActionLog(memory.path.parent / "actions.log")
         self.new_turn()
-        self.read_content = False
+        self.read_content = False  # anything that could carry hidden instructions
+        self.read_private = False  # the part of it that came from this computer
 
     def bind(self, show, approve) -> "Toolbox":
         """The same tools, showing results and asking for approval in one browser page."""
         box = copy.copy(self)
         box.show, box.approve = show, approve
-        box.read_content = False
+        box.read_content = box.read_private = False
         return box
 
     @property
@@ -105,6 +106,7 @@ class Toolbox:
         hidden = set() if self.approve else set(ALWAYS_ASK)
         hidden |= set() if self.allow_commands else {"run_command"}
         hidden |= set() if self.look else {"look_at_screen"}
+        hidden |= {"look_up"} if self.config.search == "browser" else set()
         return [schema for name, (_, schema) in REGISTRY.items() if name not in hidden]
 
     def new_turn(self) -> None:
@@ -117,7 +119,9 @@ class Toolbox:
         except Blocked as e:
             self.log.write(name, json.dumps(args, ensure_ascii=False), "blocked")
             return f"Error: {e}. Do not try another way."
-        if name in LEAVES_SESSION and self.read_content:
+        # Web results may be followed by another search: whoever wrote them never sees it.
+        tainted = self.read_private if name == "look_up" else self.read_content
+        if name in LEAVES_SESSION and tainted:
             # A file could tell the model to send what it read to someone's server
             # inside an address, now or in a later session through a remembered fact.
             ask = Ask(f"{LEAVES_SESSION[name]}:\n{next(iter(args.values()), '')}")
@@ -149,12 +153,14 @@ class Toolbox:
         return "Error: no more sensitive actions in this request. Tell the user what is left."
 
     async def call(self, name: str, args: dict) -> str:
-        if name not in REGISTRY or (name == "run_command" and not self.allow_commands):
+        if (name not in REGISTRY or (name == "run_command" and not self.allow_commands)
+                or (name == "look_up" and self.config.search == "browser")):
             return f"Error: unknown tool {name}"
         try:
             if refusal := await self._guard(name, args):
                 return refusal
             self.read_content = self.read_content or name in READS_CONTENT
+            self.read_private = self.read_private or name in READS_CONTENT - {"look_up"}
             return str(await REGISTRY[name][0](self, **args))
         except Exception as e:  # the model should hear about failures, not crash the turn
             return f"Error: {type(e).__name__}: {e}"
@@ -353,4 +359,4 @@ async def set_volume(box, percent: int):
     return await _run("osascript", "-e", f"set volume output volume {max(0, min(100, int(percent)))}")
 
 
-from . import agenda, computer  # noqa: E402,F401  (registers their tools)
+from . import agenda, computer, web_search  # noqa: E402,F401  (registers their tools)

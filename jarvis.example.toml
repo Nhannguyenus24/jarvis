@@ -20,9 +20,14 @@ speech_rate = 190
 address = "sir"                          # how Jarvis addresses you in English
 address_vi = "ngài"                      # ... and in Vietnamese
 awake_seconds = 20                       # follow-up window without the wake word
+barge_in = true                          # talk over Jarvis to interrupt it; false = only with "Jarvis, ..."
+smart_turn = true                        # hear whether a sentence is finished; false = a fixed pause
 
 vision_model = "auto"                    # an installed local model that can see, e.g. "qwen3.5"; "off" to disable
 city = ""                                # your city, for the weather in the daily briefing
+search = "browser"                       # browser (only opens Google) | searxng | tavily | brave: Jarvis answers from the web
+searxng_url = "http://127.0.0.1:8888"
+# search_key = ""                        # for tavily or brave; or set JARVIS_SEARCH_KEY
 alerts = true                            # mention a low battery or a full disk without being asked
 quiet_hours = "22:00-07:00"              # those alerts are only shown, not spoken; "" for none
 

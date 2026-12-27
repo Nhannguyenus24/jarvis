@@ -2,7 +2,7 @@
 
 import os
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 
@@ -24,11 +24,16 @@ class Config:
     kokoro_speed: float = 1.0
     vision_model: str = "auto"  # an installed local model that can see; "off" to disable
     city: str = ""  # for the briefing
+    search: str = "browser"  # browser | searxng | tavily | brave
+    searxng_url: str = "http://127.0.0.1:8888"
+    search_key: str = field(default="", repr=False)
     alerts: bool = True
     quiet_hours: str = "22:00-07:00"
     address: str = "sir"
     address_vi: str = "ngài"
     awake_seconds: int = 20
+    barge_in: bool = True  # talking over Jarvis interrupts it, without saying its name
+    smart_turn: bool = True  # judge from the voice whether a sentence is finished
     allow_commands: bool = True
     host: str = "127.0.0.1"
     port: int = 8765
@@ -74,6 +79,10 @@ def load(path: str | Path = "jarvis.toml", env=os.environ) -> Config:
         if (value := env.get(f"JARVIS_{name.upper()}")) is not None:
             data[name] = value
     config = Config(**{k: _coerce(k, known[k], v) for k, v in data.items()})
+    if config.search not in ("browser", "searxng", "tavily", "brave"):
+        raise ValueError(f"Invalid value for search: {config.search!r}. Use browser, searxng, tavily or brave")
+    if config.search in ("tavily", "brave") and not config.search_key:
+        raise ValueError(f"search = \"{config.search}\" needs search_key, or JARVIS_SEARCH_KEY")
     config.is_quiet(datetime.now())  # reports a mistake at the start
     return config
 

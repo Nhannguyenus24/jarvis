@@ -1,5 +1,11 @@
 const RATE = 16000;
 const FRAME_MS = 32;
+const frames = (ms) => Math.round(ms / FRAME_MS);
+// How much silence ends an utterance.
+const PAUSE = frames(320); // ask Smart Turn whether that was the end
+const SURE = frames(480); // it was
+const UNKNOWN = frames(800); // nobody can tell
+const UNFINISHED = frames(1600); // it was not: leave time to think
 const rms = (frame) => Math.sqrt(frame.reduce((sum, s) => sum + s * s, 0) / frame.length);
 
 /**
@@ -32,9 +38,21 @@ export class SoundDetector {
   }
 }
 
+function toPcm(chunks) {
+  const pcm = new Int16Array(chunks.length * 512);
+  chunks.forEach((f, i) => f.forEach((s, j) => {
+    pcm[i * 512 + j] = Math.max(-1, Math.min(1, s)) * 32767;
+  }));
+  return pcm.buffer;
+}
+
 /** Microphone with an adaptive energy gate that cuts speech into utterances. */
 export class Microphone {
   constructor(onUtterance, onSpeechStart, onLost = () => {}) {
+    this.onPause = null; // (id, pcm) => a call to judge(id, finished) later on
+    this.pauses = 0;
+    this.talkingOver = () => false; // whether Jarvis itself is audible right now
+    this.guard = 1.5; // how much louder than usual one must be to interrupt
     this.onUtterance = onUtterance;
     this.onLost = onLost;
     this.onSpeechStart = onSpeechStart;
@@ -50,6 +68,17 @@ export class Microphone {
     this.preroll = [];
     this.voiced = 0;
     this.silent = 0;
+    this.finished = null;
+  }
+
+  /** Smart Turn's answer. Ignored when the user has gone on talking since. */
+  judge(id, finished) {
+    if (id === this.pauses && this.frames.length && this.silent >= PAUSE) this.finished = finished;
+  }
+
+  /** What was taken for an interruption was Jarvis's own voice: be less sensitive. */
+  heardItself() {
+    this.guard = Math.min(6, this.guard * 1.5);
   }
 
   async open() {
@@ -119,9 +148,13 @@ export class Microphone {
     const loud = this.detector.isLoud(energy);
     if (!this.frames.length) {
       this.preroll.push(frame);
-      if (this.preroll.length > 12) this.preroll.shift(); // keep ~0.4 s before onset
-      this.voiced = loud ? this.voiced + 1 : 0;
-      if (this.voiced >= 3) {
+      // Over Jarvis's own voice, what echo cancellation leaves behind is short and
+      // faint. So ask for more there, and allow for the dips between syllables.
+      const over = this.talkingOver();
+      while (this.preroll.length > (over ? 22 : 12)) this.preroll.shift(); // keep ~0.4 s before onset
+      if (over) this.voiced = Math.max(0, this.voiced + (loud && energy > 0.012 * this.guard ? 1 : -0.5));
+      else this.voiced = loud ? this.voiced + 1 : 0;
+      if (this.voiced >= (over ? 8 : 3)) {
         this.frames = this.preroll;
         this.preroll = [];
         this.silent = 0;
@@ -131,19 +164,20 @@ export class Microphone {
     }
     this.frames.push(frame);
     this.silent = loud ? 0 : this.silent + 1;
-    if (loud) this.voiced++;
-    if (this.silent * FRAME_MS > 800 || this.frames.length * FRAME_MS > 30000) this.finish(false);
+    if (loud) {
+      this.voiced++;
+      this.finished = null;
+    }
+    if (this.silent === PAUSE && this.onPause) this.onPause(++this.pauses, toPcm(this.frames.slice(-frames(8000))));
+    const enough = this.finished === null ? UNKNOWN : this.finished ? SURE : UNFINISHED;
+    if (this.silent > enough || this.frames.length * FRAME_MS > 30000) this.finish(false);
   }
 
   finish(pushToTalk) {
     const { frames, voiced } = this;
     this.clear();
     if (!pushToTalk && voiced * FRAME_MS < 200) return this.onUtterance(null, false);
-    const pcm = new Int16Array(frames.length * 512);
-    frames.forEach((f, i) => f.forEach((s, j) => {
-      pcm[i * 512 + j] = Math.max(-1, Math.min(1, s)) * 32767;
-    }));
-    this.onUtterance(pcm.length ? pcm.buffer : null, pushToTalk);
+    this.onUtterance(frames.length ? toPcm(frames) : null, pushToTalk);
   }
 }
 
@@ -153,6 +187,7 @@ export class Voice {
     this.onIdle = onIdle;
     this.queue = [];
     this.playing = false;
+    this.held = false; // waiting while the user talks
     this.epoch = 0;
   }
 
@@ -164,11 +199,33 @@ export class Voice {
       this.samples = new Float32Array(512);
       this.analyser.connect(this.ctx.destination);
     }
-    return this.ctx.resume();
+    return this.held ? Promise.resolve() : this.ctx.resume();
+  }
+
+  /** Pause mid-word, so the user can talk. Noise must not silence Jarvis for good. */
+  hold(limit = 15000) {
+    if (!this.playing || this.held || this.gaveUp) return;
+    this.held = true;
+    this.ctx?.suspend();
+    window.speechSynthesis?.pause();
+    this.timer = setTimeout(() => {
+      this.release();
+      this.gaveUp = true;
+    }, limit);
+  }
+
+  /** Go on where it stopped. */
+  release() {
+    clearTimeout(this.timer);
+    this.gaveUp = false;
+    if (!this.held) return;
+    this.held = false;
+    this.ctx?.resume();
+    window.speechSynthesis?.resume();
   }
 
   get level() {
-    if (!this.playing) return 0;
+    if (!this.playing || this.held) return 0;
     if (!this.source) return 0.3 + 0.2 * Math.sin(performance.now() / 90);
     this.analyser.getFloatTimeDomainData(this.samples);
     return rms(this.samples) * 4;
@@ -186,6 +243,7 @@ export class Voice {
     this.source?.stop();
     this.source = null;
     window.speechSynthesis?.cancel();
+    this.release();
   }
 
   async #drain() {
@@ -207,7 +265,10 @@ export class Voice {
   async #play(base64, epoch) {
     this.unlock().catch(() => {});
     // Without a user gesture the browser keeps audio suspended; do not hang on it.
-    if (this.ctx.state !== "running") await new Promise((r) => setTimeout(r, 200));
+    for (let waited = 0; this.ctx.state !== "running" && (this.held || waited < 200);) {
+      if (!this.held) waited += 50;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     if (this.ctx.state !== "running") return;
     const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
     const buffer = await this.ctx.decodeAudioData(bytes.buffer);

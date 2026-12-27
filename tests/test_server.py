@@ -125,6 +125,78 @@ def test_wake_word_gates_speech_then_opens_a_follow_up_window(rig):
     assert until(ws, "ignored")
 
 
+def talk(ws):
+    ws.send_json({"type": "text", "text": "hello"})
+    until(ws, "done")
+
+
+@pytest.mark.parametrize("text,kind", [
+    ("what about tomorrow", "user"), ("Jarvis, what about tomorrow", "user"),  # a request
+    ("stop", "stopped"), ("Okay, stop please.", "stopped"), ("Jarvis, be quiet", "stopped"), ("Thôi đi", "stopped"),
+    ("uh huh, okay", "ignored"), ("Good evening sir", "ignored"), ("evening sir. all is", "ignored"), ("", "ignored"),
+])
+def test_talking_over_jarvis(rig, text, kind):
+    ws, services, _ = rig
+    talk(ws)
+    say(ws, services, text, speaking=True)
+    event = ws.receive_json()
+    while event["type"] not in ("user", "stopped", "ignored"):
+        event = ws.receive_json()
+    assert event["type"] == kind
+    assert bool(event.get("echo")) == ("sir" in text)
+
+
+def test_stop_ends_a_running_request_but_is_a_request_when_idle(rig):
+    ws, services, _ = rig
+    ws.send_json({"type": "text", "text": "slow"})
+    until(ws, "token")
+    say(ws, services, "Jarvis, stop.")
+    assert of(until(ws, "stopped"), "stopped")[0]["turn"] == 2 and len(services.llm.requests) == 1
+    say(ws, services, "Jarvis, stop.")
+    until(ws, "done")
+    assert len(services.llm.requests) == 2
+
+
+def test_a_remark_does_not_cancel_what_waits_for_approval(rig):
+    ws, services, _ = rig
+    ws.send_json({"type": "text", "text": "command"})
+    ask = of(until(ws, "approval"), "approval")[0]
+    say(ws, services, "is dinner ready", speaking=True)
+    assert not of(until(ws, "ignored"), "approval_closed")
+    ws.send_json({"type": "approval", "id": ask["id"], "approved": True})
+    assert of(until(ws, "done"), "show")
+
+
+def test_barge_in_can_be_turned_off(rig):
+    ws, services, _ = rig
+    services.config.barge_in = False
+    talk(ws)
+    say(ws, services, "what about tomorrow", speaking=True)
+    assert until(ws, "ignored")
+    say(ws, services, "Jarvis, stop", speaking=True)
+    assert until(ws, "stopped")
+
+
+def test_a_pause_is_judged_and_a_failure_is_not_answered(rig):
+    ws, services, _ = rig
+    judged = []
+
+    def finished(pcm):
+        judged.append(len(pcm))
+        if len(judged) == 1:
+            raise RuntimeError("broken")
+        return False
+
+    services.turns = SimpleNamespace(installed=True, finished=finished)
+    for n in (1, 2):
+        ws.send_json({"type": "pause", "id": n})
+        ws.send_bytes(b"\0" * 3200)
+    assert of(until(ws, "pause"), "pause") == [{"type": "pause", "id": 2, "finished": False}]
+    assert judged == [3200, 3200]
+    talk(ws)  # the audio of a pause is never taken for a request
+    assert len(services.llm.requests) == 1
+
+
 def test_push_to_talk_needs_no_wake_word(rig):
     ws, services, _ = rig
     say(ws, services, "hello there", ptt=True)
