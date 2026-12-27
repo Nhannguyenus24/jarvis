@@ -1,4 +1,4 @@
-"""Command line: jarvis [run | open | setup | doctor]"""
+"""Command line: jarvis [run | open | app | setup | doctor]"""
 
 import argparse
 import asyncio
@@ -13,6 +13,7 @@ from . import stt
 from .access import address, open_page, private_link
 from .config import Config, create_speaker, load
 from .llm import Ollama
+from .mcp_servers import NOT_YET, Server, parse
 from .tts import download_kokoro
 from .turns import SmartTurn
 
@@ -67,7 +68,28 @@ def doctor(config: Config) -> int:
     turns = SmartTurn(config.data_path / "models")
     if config.smart_turn:  # optional: without it, a fixed pause ends a sentence
         report("End of turn", True, "smart turn v3.2" if turns.installed else "fixed pause; for Smart Turn run: jarvis setup")
+    for server, tools in asyncio.run(probe(config)):
+        report(f"MCP server {server.name}", not server.error, server.error or ", ".join(tools))
     return 0 if ok else 1
+
+
+async def probe(config: Config) -> list[tuple[Server, list[str]]]:
+    """Connect to each MCP server once and list its tools."""
+    servers = [Server(s, config.data_path) for s in parse(config.mcp)]
+    tasks = [asyncio.create_task(s.keep()) for s in servers]
+    for _ in range(300):
+        if all(s.error != NOT_YET for s in servers):
+            break
+        await asyncio.sleep(0.1)
+    found = [(s, [f"{n} ({'runs without asking' if n in s.settings.allow else 'asks'})" for n, _ in s.real.values()])
+             for s in servers]
+    errors = [s.error for s in servers]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    for s, error in zip(servers, errors):
+        s.error = error
+    return found
 
 
 def run(config: Config, open_browser: bool) -> int:
@@ -86,7 +108,7 @@ def run(config: Config, open_browser: bool) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="jarvis", description="Local voice assistant")
-    parser.add_argument("command", nargs="?", default="run", choices=["run", "open", "setup", "doctor"])
+    parser.add_argument("command", nargs="?", default="run", choices=["run", "open", "app", "setup", "doctor"])
     parser.add_argument("--config", default="jarvis.toml")
     parser.add_argument("--no-browser", action="store_true", help="with open: print the private link instead")
     args = parser.parse_args()
@@ -102,6 +124,10 @@ def main() -> None:
         if args.no_browser or not open_page(config):
             print(private_link(config))
         sys.exit(0)
+    if args.command == "app":
+        from .menubar import install
+
+        sys.exit(install(config, args.config))
     sys.exit(setup(config) if args.command == "setup" else doctor(config))
 
 
