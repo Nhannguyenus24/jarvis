@@ -144,6 +144,8 @@ def test_talking_over_jarvis(rig, text, kind):
         event = ws.receive_json()
     assert event["type"] == kind
     assert bool(event.get("echo")) == ("sir" in text)
+    if kind == "user":
+        until(ws, "done")  # the test client cannot hang up cleanly in the middle of a reply
 
 
 def test_stop_ends_a_running_request_but_is_a_request_when_idle(rig):
