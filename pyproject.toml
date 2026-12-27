@@ -35,7 +35,7 @@ jarvis = "jarvis.__main__:main"
 packages = ["jarvis"]
 
 [tool.setuptools.package-data]
-jarvis = ["web/*"]
+jarvis = ["web/*", "calendar.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

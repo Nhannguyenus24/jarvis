@@ -50,9 +50,19 @@ Nên dùng Chrome, Edge hoặc Safari. Firefox có thể không mở được mi
 | File | Tìm, liệt kê, đọc, mở, viết ghi chú mới; đổi tên hoặc di chuyển (hỏi trước) |
 | Máy tính (macOS) | Mở và đóng ứng dụng, chụp màn hình, xếp cửa sổ, nhạc, âm lượng, bộ nhớ tạm, chế độ tối, tắt màn hình; bỏ file vào Thùng rác (hỏi trước) |
 | Lệnh shell | Chạy lệnh bất kỳ, **luôn hỏi trước** |
-| Khác | Thời tiết, hẹn giờ, ghi nhớ, mở web, tìm kiếm |
+| Mỗi ngày | Lịch và Reminders (macOS; thêm mới thì hỏi trước), hẹn giờ, việc lặp lại như "every weekday at 8", bản tin sáng |
+| Nhìn màn hình (macOS) | Trả lời câu hỏi về thứ đang hiện trên màn hình, như "What's this error?" |
+| Khác | Thời tiết, ghi nhớ, mở web, tìm kiếm |
 
 Giờ, pin, CPU, bộ nhớ và ổ đĩa được đưa sẵn vào ngữ cảnh mỗi lượt nên không cần công cụ. Lần đầu dùng một số việc, macOS sẽ hỏi quyền (Screen Recording, Accessibility, Automation) cho ứng dụng đang chạy Jarvis.
+
+### Lịch, bản tin và nhìn màn hình
+
+- **Lịch và Reminders:** lần đầu dùng, macOS hỏi quyền cho **Jarvis Calendar**, một ứng dụng phụ nhỏ mà Jarvis tự dựng trong `~/.jarvis`. Quyền thuộc về riêng ứng dụng đó, không phải Terminal. Sau khi cập nhật Jarvis, macOS có thể hỏi lại.
+- **Bản tin sáng:** nói "Give me the briefing every weekday at 8". Đặt `city = "Hanoi"` trong `jarvis.toml` để có thời tiết.
+- **Hẹn giờ và việc lặp lại** được giữ khi tắt Jarvis. Nếu lúc đó không có trang nào mở, Jarvis báo ngay khi bạn mở lại; việc lặp lại bị lỡ quá 3 giờ thì bỏ qua đến lần sau.
+- **Cảnh báo:** Jarvis tự nhắc khi pin yếu hoặc ổ đĩa gần đầy, chỉ hiện chữ trong giờ im lặng (`quiet_hours`). Tắt bằng `alerts = false`.
+- **Nhìn màn hình** cần một model Ollama biết đọc ảnh, ví dụ `ollama pull qwen3.5` (khoảng 6,6 GB), và quyền Screen Recording cho ứng dụng đang chạy Jarvis. Jarvis chỉ nhìn khi bạn hỏi, chỉ màn hình chính, không lưu ảnh, và không dùng model chạy trên cloud của Ollama. Tắt bằng `vision_model = "off"`.
 
 ### Hành động nhạy cảm
 
@@ -60,7 +70,7 @@ Giọng nói có thể bị nghe nhầm và model nhỏ có thể sai, nên có 
 
 | Mức | Gồm | Jarvis làm gì |
 | --- | --- | --- |
-| Hỏi | Chạy lệnh, di chuyển, bỏ vào Thùng rác, đọc bộ nhớ tạm, xem file có tên giống mật khẩu hay khóa, mở địa chỉ web, tìm trên Google hay ghi nhớ lâu dài sau khi đã đọc nội dung file | Hiện nguyên văn trên HUD, chờ bạn bấm **Approve** |
+| Hỏi | Chạy lệnh, thêm lịch hay nhắc việc, di chuyển, bỏ vào Thùng rác, đọc bộ nhớ tạm, xem file có tên giống mật khẩu hay khóa, mở địa chỉ web, tìm trên Google hay ghi nhớ lâu dài sau khi đã đọc file, lịch hoặc màn hình | Hiện nguyên văn trên HUD, chờ bạn bấm **Approve** |
 | Cảnh báo | Lệnh xóa, ghi đè, dùng mạng, chạy script, cài phần mềm, đổi cài đặt; mở file không phải tài liệu, ảnh, nhạc hay phim thông thường; xóa cả thư mục | Khung đỏ nêu rõ rủi ro, nút **Approve** chờ 2 giây mới bấm được |
 | Chặn | `sudo`, xóa thư mục cá nhân hay thư mục chính, xóa ổ đĩa, tắt bảo mật, đọc khóa SSH hay Keychain, tải mã về chạy thẳng, sửa cài đặt của chính Jarvis | Từ chối, không hiện nút duyệt |
 
@@ -97,14 +107,15 @@ Chép `jarvis.example.toml` thành `jarvis.toml`, hoặc dùng biến môi trư�
 
 - Whisper `small` nghe tiếng Việt chưa thật chuẩn, nhất là câu ngắn và tên riêng, và đôi khi bỏ sót chữ "Jarvis". `large-v3-turbo` là lựa chọn nặng hơn nhưng chính xác hơn.
 - Jarvis chỉ nghe khi trang HUD đang mở.
-- Hẹn giờ mất khi tắt Jarvis.
+- Hẹn giờ và bản tin chỉ được đọc lên khi có trang HUD đang mở.
+- Jarvis chưa sửa hay xóa được mục trong lịch và Reminders.
 - Mới được thử thực tế trên macOS (Apple Silicon). CI chạy test trên cả Linux; Windows chưa được thử.
 
 ## Quyền riêng tư
 
-Âm thanh, hội thoại và ghi nhớ (`~/.jarvis/memory.json`) được xử lý trên máy bạn. Các ngoại lệ:
+Âm thanh, hội thoại và ghi nhớ (`~/.jarvis/memory.json`), hẹn giờ (`~/.jarvis/schedule.json`), lịch và ảnh màn hình được xử lý trên máy bạn. Các ngoại lệ:
 
-- `get_weather` gửi tên thành phố tới Open-Meteo.
+- `get_weather` và bản tin gửi tên thành phố tới Open-Meteo.
 - Lệnh shell bạn duyệt có thể gửi dữ liệu đi, tùy lệnh.
 - `search_web` và `open_website` mở trình duyệt của bạn.
 - Khi dùng giọng của trình duyệt, một số giọng được xử lý trên máy chủ của hãng.

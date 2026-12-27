@@ -21,6 +21,11 @@ address = "sir"                          # how Jarvis addresses you in English
 address_vi = "ngài"                      # ... and in Vietnamese
 awake_seconds = 20                       # follow-up window without the wake word
 
+vision_model = "auto"                    # an installed local model that can see, e.g. "qwen3.5"; "off" to disable
+city = ""                                # your city, for the weather in the daily briefing
+alerts = true                            # mention a low battery or a full disk without being asked
+quiet_hours = "22:00-07:00"              # those alerts are only shown, not spoken; "" for none
+
 allow_commands = true                    # false = Jarvis can never run shell commands
 
 host = "127.0.0.1"

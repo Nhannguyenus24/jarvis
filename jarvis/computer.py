@@ -233,22 +233,55 @@ async def run_command(box, command: str):
     return status + (out[:MAX_TEXT] or "Done, no output.")
 
 
+async def _photograph(target: Path) -> None:
+    # Without the permission macOS takes the picture anyway, but leaves the windows out.
+    allowed = await _run("osascript", "-l", "JavaScript", "-e",
+                         'ObjC.import("CoreGraphics"); for (const f of ["Preflight", "Request"]) '
+                         'ObjC.bindFunction(`CG${f}ScreenCaptureAccess`, ["bool", []]); '
+                         '$.CGPreflightScreenCaptureAccess() || $.CGRequestScreenCaptureAccess() ? "yes" : "no"')
+    if allowed == "no":
+        raise PermissionError("allow Screen Recording in System Settings, Privacy & Security, for the application "
+                              "that runs Jarvis, then restart it")
+    out = await _run("screencapture", "-x", "-m", str(target))
+    if not target.is_file():
+        raise RuntimeError(f"no screenshot was taken. {out}")
+
+
+async def _jpeg(picture: Path) -> bytes:
+    """A smaller copy, for the page and the model."""
+    with tempfile.TemporaryDirectory(prefix="jarvis-") as tmp:
+        small = Path(tmp) / "s.jpg"
+        await _run("sips", "-Z", "1600", "-s", "format", "jpeg", str(picture), "--out", str(small))
+        return small.read_bytes()
+
+
+async def _show_jpeg(box, title: str, data: bytes) -> None:
+    await box.show(title, image=f"data:image/jpeg;base64,{base64.b64encode(data).decode()}")
+
+
 @tool(platform="darwin")
 async def take_screenshot(box):
-    """Take a screenshot, save it in Pictures/Jarvis and show it."""
+    """Take a screenshot, save it in Pictures/Jarvis and show it. Use look_at_screen to find out what is on it."""
     folder = HOME / "Pictures" / "Jarvis"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"Screenshot {datetime.now():%Y-%m-%d %H.%M.%S}.png"
-    out = await _run("screencapture", "-x", "-m", str(target))
-    if not target.is_file():
-        return f"Error: {out}. Screen Recording may need to be allowed in System Settings"
+    await _photograph(target)
+    await _show_jpeg(box, target.name, await _jpeg(target))
+    return f"Saved as {short(target)} and shown on screen."
+
+
+@tool({"question": {"type": "string", "description": "What to find out, in full, e.g. What does the error message say?"}},
+      platform="darwin")
+async def look_at_screen(box, question: str):
+    """See the user's screen and answer a question about it: an error, a window, a text. Nothing is saved."""
+    if box.look is None:
+        return "Error: looking at the screen is turned off"
     with tempfile.TemporaryDirectory(prefix="jarvis-") as tmp:
-        small = Path(tmp) / "s.jpg"
-        await _run("sips", "-Z", "1600", "-s", "format", "jpeg", str(target), "--out", str(small))
-        if small.is_file():
-            data = base64.b64encode(small.read_bytes()).decode()
-            await box.show(target.name, image=f"data:image/jpeg;base64,{data}")
-    return f"Saved as {short(target)} and shown on screen. You cannot see it yourself."
+        picture = Path(tmp) / "screen.png"
+        await _photograph(picture)
+        data = await _jpeg(picture)
+    await _show_jpeg(box, "What I am looking at", data)
+    return await box.look(question, data)
 
 
 @tool({"name": {"type": "string", "description": "Application name"}}, platform="darwin")

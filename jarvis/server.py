@@ -7,6 +7,7 @@ import json
 import logging
 import secrets
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -18,8 +19,10 @@ from . import stt as speech_to_text
 from .access import access_key
 from .agent import Agent
 from .config import Config, create_speaker
+from .agenda import briefing_text, warnings
 from .guard import Ask
 from .llm import LLMError, Ollama
+from .schedule import Schedule
 from .stt import SAMPLE_RATE, SpeechModelMissing
 from .tools import Memory, Toolbox, system_stats
 from .tts import SentenceSplitter, detect_language, speakable
@@ -58,11 +61,54 @@ class Services:
         self.stt = stt or speech_to_text.create(config.stt_model, config.stt_device, config.language_list)
         self.speaker = speaker or create_speaker(config)
         self.sessions: set[Session] = set()
-        self.tools = Toolbox(Memory(config.data_path / "memory.json"), self.notify, config.allow_commands)
+        self.schedule = Schedule(config.data_path / "schedule.json")
+        look = None if config.vision_model == "off" or not hasattr(self.llm, "look") else self.look
+        self.tools = Toolbox(Memory(config.data_path / "memory.json"), config, self.schedule, look)
+        self.background: set[asyncio.Task] = set()
+        self.warned: set[str] = set()
 
-    async def notify(self, message: str) -> None:
+    async def look(self, question: str, jpeg: bytes) -> str:
+        return await self.llm.look(question, jpeg, self.config.vision_model)
+
+    async def notify(self, message: str, aloud: bool = True) -> None:
         for session in list(self.sessions):
-            await session.say(message, "notice")
+            if aloud:
+                await session.say(message, "notice")
+            else:
+                await session.send({"type": "notice", "turn": session.turn, "text": message})
+
+    async def announce(self, item: dict, late: bool) -> None:
+        if item["message"].strip().lower() == "briefing":
+            say, page = await briefing_text(self.config)
+            for session in list(self.sessions):
+                await session.show("Briefing", text=page)
+            return await self.notify(say)
+        planned = f"{datetime.fromtimestamp(item['at']):%H:%M}"
+        await self.notify(f"This was due at {planned}: {item['message']}" if late else item["message"])
+
+    async def keep_time(self) -> None:
+        """Announce timers and routines. Without a page to speak through they wait for one."""
+        while True:
+            self.schedule.changed.clear()
+            if self.sessions:
+                for item, late in self.schedule.due():
+                    task = asyncio.create_task(self.announce(item, late))
+                    self.background.add(task)
+                    task.add_done_callback(self.background.discard)
+            wait = self.schedule.wait() if self.sessions else 3600
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.schedule.changed.wait(), wait)
+
+    async def keep_watch(self, every: float = 60) -> None:
+        """Mention a low battery or a full disk, once until it is solved."""
+        while True:
+            if self.sessions:
+                found = warnings(system_stats())
+                new = [text for name, text in found.items() if name not in self.warned]
+                self.warned = set(found)
+                for text in new:
+                    await self.notify(text, aloud=not self.config.is_quiet(datetime.now()))
+            await asyncio.sleep(every)
 
     async def warm_up(self) -> None:
         for name, job in (
@@ -286,9 +332,12 @@ def create_app(config: Config, services: Services | None = None, warm_up: bool =
 
     @contextlib.asynccontextmanager
     async def lifespan(_):
-        task = asyncio.create_task(services.warm_up()) if warm_up else None
+        jobs = [services.keep_time()]
+        jobs += [services.warm_up()] if warm_up else []
+        jobs += [services.keep_watch()] if config.alerts else []
+        tasks = [asyncio.create_task(job) for job in jobs]
         yield
-        if task:
+        for task in [*tasks, *services.background]:
             task.cancel()
 
     app = FastAPI(title="Jarvis", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -313,6 +362,7 @@ def create_app(config: Config, services: Services | None = None, warm_up: bool =
             return
         session = Session(ws, services)
         services.sessions.add(session)
+        services.schedule.changed.set()  # deliver what was waiting for a page
         try:
             await session.run()
         finally:

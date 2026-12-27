@@ -3,6 +3,7 @@
 import os
 import tomllib
 from dataclasses import dataclass, fields
+from datetime import datetime
 from pathlib import Path
 
 
@@ -21,6 +22,10 @@ class Config:
     speech_rate: int = 190
     kokoro_voice: str = "bm_george"
     kokoro_speed: float = 1.0
+    vision_model: str = "auto"  # an installed local model that can see; "off" to disable
+    city: str = ""  # for the briefing
+    alerts: bool = True
+    quiet_hours: str = "22:00-07:00"
     address: str = "sir"
     address_vi: str = "ngài"
     awake_seconds: int = 20
@@ -32,6 +37,17 @@ class Config:
     @property
     def language_list(self) -> list[str]:
         return [x.strip() for x in self.languages.split(",") if x.strip()]
+
+    def is_quiet(self, now: datetime) -> bool:
+        """Whether Jarvis should not speak unasked. Timers and routines still sound."""
+        if not self.quiet_hours.strip():
+            return False
+        try:
+            start, end = (datetime.strptime(x.strip(), "%H:%M").time() for x in self.quiet_hours.split("-"))
+        except ValueError:
+            raise ValueError(f'Invalid value for quiet_hours: {self.quiet_hours!r}. Use "22:00-07:00" or ""') from None
+        time = now.time()
+        return start <= time < end if start <= end else time >= start or time < end
 
     @property
     def data_path(self) -> Path:
@@ -57,7 +73,9 @@ def load(path: str | Path = "jarvis.toml", env=os.environ) -> Config:
     for name in known:
         if (value := env.get(f"JARVIS_{name.upper()}")) is not None:
             data[name] = value
-    return Config(**{k: _coerce(k, known[k], v) for k, v in data.items()})
+    config = Config(**{k: _coerce(k, known[k], v) for k, v in data.items()})
+    config.is_quiet(datetime.now())  # reports a mistake at the start
+    return config
 
 
 def create_speaker(config: Config):
