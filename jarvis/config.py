@@ -110,6 +110,16 @@ def load(path: str | Path = "jarvis.toml", env=os.environ) -> Config:
     return config
 
 
+def keys_exposed(path: str | Path) -> bool:
+    """Whether the settings file holds a secret and other accounts may read it."""
+    path = Path(path)
+    if os.name == "nt" or not path.is_file() or not path.stat().st_mode & 0o077:
+        return False
+    data = tomllib.loads(path.read_text("utf-8"))
+    return bool(data.get("api_key") or data.get("search_key")
+                or any(server.get("env") or server.get("headers") for server in data.get("mcp", {}).values()))
+
+
 def create_llm(config: Config):
     from .llm import Ollama
     from .providers import create

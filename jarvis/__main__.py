@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import importlib.util
 import logging
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import threading
 
 from . import stt
 from .access import address, open_page, private_link
-from .config import Config, create_llm, create_speaker, load
+from .config import Config, create_llm, create_speaker, keys_exposed, load
 from .llm import LLMError
 from .mcp_servers import NOT_YET, Server, parse
 from .tts import download_kokoro
@@ -39,7 +40,7 @@ def setup(config: Config) -> int:
     return 0
 
 
-def doctor(config: Config) -> int:
+def doctor(config: Config, config_file: str = "jarvis.toml") -> int:
     ok = True
 
     def report(name: str, good: bool, detail: str):
@@ -78,6 +79,9 @@ def doctor(config: Config) -> int:
         report("End of turn", True, "smart turn v3.2" if turns.installed else "fixed pause; for Smart Turn run: jarvis setup")
     for server, tools in asyncio.run(probe(config)):
         report(f"MCP server {server.name}", not server.error, server.error or ", ".join(tools))
+    if keys_exposed(config_file):  # advice, not a failure
+        print(f"[--] Settings file: it holds keys, and other accounts on this computer may be able to read it. "
+              f"Run: chmod 600 {shlex.quote(config_file)}")
     return 0 if ok else 1
 
 
@@ -136,7 +140,7 @@ def main() -> None:
         from .menubar import install
 
         sys.exit(install(config, args.config))
-    sys.exit(setup(config) if args.command == "setup" else doctor(config))
+    sys.exit(setup(config) if args.command == "setup" else doctor(config, args.config))
 
 
 if __name__ == "__main__":
