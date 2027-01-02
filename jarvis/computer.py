@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .guard import Ask, check_command, check_folder, looks_secret
+from .providers import without_keys
 from .tools import _run, capture, tool
 
 HOME = Path.home()
@@ -217,7 +218,7 @@ async def run_command(box, command: str):
     Anything it leaves in the background is stopped."""
     proc = await asyncio.create_subprocess_shell(
         command, cwd=HOME, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+        stderr=asyncio.subprocess.STDOUT, start_new_session=True, env=without_keys(os.environ))
     try:
         out = await capture(proc, 60)
     except TimeoutError:

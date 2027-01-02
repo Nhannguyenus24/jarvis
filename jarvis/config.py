@@ -5,13 +5,18 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .mcp_servers import parse
+from .providers import check_settings, on_this_computer
 
 
 @dataclass
 class Config:
+    provider: str = "ollama"  # or a service with an API key, see providers.py
     model: str = "qwen3:8b"
+    api_key: str = field(default="", repr=False)
+    api_url: str = ""  # with provider = "openai": another server that speaks the same language
     ollama_url: str = "http://127.0.0.1:11434"
     think: bool = False
     num_ctx: int = 16384
@@ -24,7 +29,7 @@ class Config:
     speech_rate: int = 190
     kokoro_voice: str = "bm_george"
     kokoro_speed: float = 1.0
-    vision_model: str = "auto"  # an installed local model that can see; "off" to disable
+    vision_model: str = "auto"  # an installed local model that can see; "provider" to send screenshots there; "off"
     city: str = ""  # for the briefing
     search: str = "browser"  # browser | searxng | tavily | brave
     searxng_url: str = "http://127.0.0.1:8888"
@@ -58,6 +63,17 @@ class Config:
         return start <= time < end if start <= end else time >= start or time < end
 
     @property
+    def model_label(self) -> str:
+        return f"{self.model} (cloud: {self.cloud})" if self.cloud else self.model
+
+    @property
+    def cloud(self) -> str:
+        """Where the conversation is sent, or nothing when it stays on this computer."""
+        if self.provider == "ollama" or self.api_url and on_this_computer(self.api_url):
+            return ""
+        return urlsplit(self.api_url).hostname if self.api_url else self.provider
+
+    @property
     def data_path(self) -> Path:
         return Path(self.data_dir).expanduser()
 
@@ -88,9 +104,19 @@ def load(path: str | Path = "jarvis.toml", env=os.environ) -> Config:
         raise ValueError(f"Invalid value for search: {config.search!r}. Use browser, searxng, tavily or brave")
     if config.search in ("tavily", "brave") and not config.search_key:
         raise ValueError(f"search = \"{config.search}\" needs search_key, or JARVIS_SEARCH_KEY")
+    check_settings(config, model_chosen="model" in data)
     parse(config.mcp)
     config.is_quiet(datetime.now())  # reports a mistake at the start
     return config
+
+
+def create_llm(config: Config):
+    from .llm import Ollama
+    from .providers import create
+
+    if config.provider == "ollama":
+        return Ollama(config.ollama_url, config.model, config.think, config.num_ctx)
+    return create(config)
 
 
 def create_speaker(config: Config):

@@ -11,20 +11,21 @@ import threading
 
 from . import stt
 from .access import address, open_page, private_link
-from .config import Config, create_speaker, load
-from .llm import Ollama
+from .config import Config, create_llm, create_speaker, load
+from .llm import LLMError
 from .mcp_servers import NOT_YET, Server, parse
 from .tts import download_kokoro
 from .turns import SmartTurn
 
 
 def setup(config: Config) -> int:
-    if not shutil.which("ollama"):
-        print("Ollama is not installed: https://ollama.com/download")
-        return 1
-    print(f"Pulling {config.model} with Ollama ...")
-    if subprocess.run(["ollama", "pull", config.model]).returncode:
-        return 1
+    if config.provider == "ollama":
+        if not shutil.which("ollama"):
+            print("Ollama is not installed: https://ollama.com/download")
+            return 1
+        print(f"Pulling {config.model} with Ollama ...")
+        if subprocess.run(["ollama", "pull", config.model]).returncode:
+            return 1
     recogniser = stt.create(config.stt_model, config.stt_device, config.language_list)
     print(f"Fetching {recogniser.label} from Hugging Face ...")
     recogniser.load(download=True)
@@ -46,13 +47,20 @@ def doctor(config: Config) -> int:
         ok = ok and good
         print(f"[{'ok' if good else '!!'}] {name}: {detail}")
 
-    try:
-        names = asyncio.run(Ollama(config.ollama_url, config.model, False, 0).models())
-        report("Ollama", True, config.ollama_url)
-        wanted = config.model if ":" in config.model else f"{config.model}:latest"
-        report("LLM", wanted in names, config.model if wanted in names else f"{config.model} missing, run: jarvis setup")
-    except Exception as e:
-        report("Ollama", False, f"not reachable ({type(e).__name__}), run: ollama serve")
+    if config.provider == "ollama":
+        try:
+            names = asyncio.run(create_llm(config).models())
+            report("Ollama", True, config.ollama_url)
+            wanted = config.model if ":" in config.model else f"{config.model}:latest"
+            report("LLM", wanted in names, config.model if wanted in names else f"{config.model} missing, run: jarvis setup")
+        except Exception as e:
+            report("Ollama", False, f"not reachable ({type(e).__name__}), run: ollama serve")
+    else:
+        try:
+            asyncio.run(create_llm(config).check())
+            report("LLM", True, config.model_label)
+        except LLMError as e:
+            report("LLM", False, str(e))
     try:
         recogniser = stt.create(config.stt_model, config.stt_device, config.language_list)
         recogniser.load()

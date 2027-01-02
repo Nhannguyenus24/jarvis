@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea
+    url: https://github.com/Nhannguyenus24/jarvis/discussions
+    about: Ask for help, share an idea, or show what you built.
+  - name: Security problem
+    url: https://github.com/Nhannguyenus24/jarvis/security/advisories/new
+    about: Please report it privately, not in a public issue.

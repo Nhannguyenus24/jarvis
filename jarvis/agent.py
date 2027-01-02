@@ -5,14 +5,13 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 from .config import Config
-from .llm import Ollama
 from .tools import Toolbox, system_stats
 from .tts import detect_language
 
 MAX_ROUNDS = 6
 MAX_HISTORY = 40
 
-PROMPT = """You are Jarvis, a personal AI assistant running entirely on the user's own computer.
+PROMPT = """You are Jarvis, a personal AI assistant on the user's own computer.{place}
 Personality: a composed, impeccably polite British butler with dry, understated wit. Loyal, precise, quietly confident. At most one light quip per reply, and none when the matter is serious.
 
 Rules:
@@ -71,14 +70,16 @@ def readings(reply_in: str) -> str:
 
 
 class Agent:
-    def __init__(self, config: Config, llm: Ollama, tools: Toolbox):
+    def __init__(self, config: Config, llm, tools: Toolbox):
         self.config, self.llm, self.tools = config, llm, tools
         self.history: list[dict] = []
 
     def _system(self) -> dict:
         facts = self.tools.memory.facts
         memory = "Facts the user asked you to remember:\n" + "\n".join(f"- {f}" for f in facts) if facts else ""
-        return {"role": "system", "content": PROMPT.format(memory=memory)}
+        cloud = self.config.cloud
+        place = f" Your language model runs elsewhere, at {cloud}." if cloud else " You run entirely on it."
+        return {"role": "system", "content": PROMPT.format(memory=memory, place=place)}
 
     def _reply_in(self, text: str) -> str:
         if self.config.voice_vi and detect_language(text) == "vi":
@@ -104,7 +105,8 @@ class Agent:
         turn: list[dict] = [{"role": "user", "content": f"{readings(self._reply_in(text))}\n{text}"}]
         partial = ""
         completed = False
-        verify = self.tools.prepare(text) or bool(_ACTION.search(text))
+        # Large cloud models do not need this, and the second request would cost money.
+        verify = (self.tools.prepare(text) or bool(_ACTION.search(text))) and getattr(self.llm, "careful", True)
         think = False
         try:
             for round_no in range(MAX_ROUNDS):
@@ -138,7 +140,8 @@ class Agent:
                     result = await self.tools.call(name, args)
                     await emit({"type": "tool", "name": name, "result": result,
                                 "status": "error" if result.startswith("Error") else "ok"})
-                    turn.append({"role": "tool", "tool_name": name, "content": result})
+                    answer = {"role": "tool", "tool_name": name, "content": result}
+                    turn.append(answer | ({"tool_call_id": call["id"]} if "id" in call else {}))
             completed = True
         finally:
             if not completed:

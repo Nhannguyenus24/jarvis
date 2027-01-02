@@ -19,7 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import stt as speech_to_text
 from .access import access_key
 from .agent import Agent
-from .config import Config, create_speaker
+from .config import Config, create_llm, create_speaker
 from .agenda import briefing_text, warnings
 from .guard import Ask
 from .llm import LLMError, Ollama
@@ -60,20 +60,23 @@ class Services:
     def __init__(self, config: Config, llm=None, stt=None, speaker=None, turns=None, mcp=None):
         self.config = config
         self.key = access_key(config.data_path)
-        self.llm = llm or Ollama(config.ollama_url, config.model, config.think, config.num_ctx)
+        self.llm = llm or create_llm(config)
         self.stt = stt or speech_to_text.create(config.stt_model, config.stt_device, config.language_list)
         self.speaker = speaker or create_speaker(config)
         self.turns = turns or SmartTurn(config.data_path / "models")
         self.sessions: set[Session] = set()
         self.schedule = Schedule(config.data_path / "schedule.json")
         self.mcp = mcp or Hub.create(config.mcp, config.data_path)
-        look = None if config.vision_model == "off" or not hasattr(self.llm, "look") else self.look
+        # Screenshots stay on this computer unless the user says otherwise.
+        self.eyes = (self.llm if config.provider == "ollama" or config.vision_model == "provider"
+                     else Ollama(config.ollama_url, "", False, config.num_ctx))
+        look = None if config.vision_model == "off" or not hasattr(self.eyes, "look") else self.look
         self.tools = Toolbox(Memory(config.data_path / "memory.json"), config, self.schedule, look, self.mcp)
         self.background: set[asyncio.Task] = set()
         self.warned: set[str] = set()
 
     async def look(self, question: str, jpeg: bytes) -> str:
-        return await self.llm.look(question, jpeg, self.config.vision_model)
+        return await self.eyes.look(question, jpeg, self.config.vision_model)
 
     async def notify(self, message: str, aloud: bool = True) -> None:
         for session in list(self.sessions):
@@ -306,7 +309,7 @@ class Session:
 
     async def run(self) -> None:
         self.spawn(self.telemetry())
-        await self.send({"type": "hello", "model": self.s.config.model, "stt": getattr(self.s.stt, "label", ""),
+        await self.send({"type": "hello", "model": self.s.config.model_label, "stt": getattr(self.s.stt, "label", ""),
                          "tts": self.s.speaker.backend, "tools": [t["function"]["name"] for t in self.tools.schemas],
                          "sample_rate": SAMPLE_RATE, "smart_turn": self.s.smart_turn,
                          "barge_in": self.s.config.barge_in})
