@@ -34,7 +34,7 @@ Jarvis uses the first one it finds:
 2. `api_key` in `jarvis.toml`
 3. The service's usual variable: `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY` or `OPENROUTER_API_KEY`
 
-The menu bar app reads only `jarvis.toml`. Git ignores that file. Keep others on the same computer from reading it with `chmod 600 jarvis.toml`, and set a spending limit at the service.
+The menu bar app reads only `jarvis.toml`. Git ignores that file. Keep others on the same computer from reading it with `chmod 600 jarvis.toml`; `jarvis doctor` reminds you. Also set a spending limit at the service.
 
 ### Claude
 

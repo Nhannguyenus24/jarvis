@@ -2,14 +2,17 @@
 
 import asyncio
 import json
+import os
+from types import SimpleNamespace
 
 import httpx
 import httpx2
 import pytest
 
+from jarvis import __main__ as main
 from jarvis import providers
 from jarvis.agent import Agent
-from jarvis.config import Config, load
+from jarvis.config import Config, keys_exposed, load
 from jarvis.llm import LLMError, Ollama
 from jarvis.providers import Claude, OpenAIStyle, find_key, without_keys
 from jarvis.server import Services
@@ -229,3 +232,40 @@ def test_screenshots_stay_on_this_computer_unless_allowed(tmp_path):
         return Services(config, stt=object(), speaker=Speaker("off", "", "", 0)).eyes
     assert isinstance(eyes(), Ollama)
     assert isinstance(eyes(vision_model="provider"), OpenAIStyle)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file permissions work differently there")
+@pytest.mark.parametrize("text, mode, exposed", [
+    ('api_key = "k3y"', 0o644, True),
+    ('search_key = "k3y"', 0o640, True),
+    ('[mcp.home]\nurl = "http://x"\nheaders = {Authorization = "k3y"}', 0o604, True),
+    ('api_key = "k3y"', 0o600, False),
+    ('api_key = ""\ncity = "Hanoi"', 0o644, False),
+    ('[mcp.home]\nurl = "http://x"', 0o644, False),
+])
+def test_doctor_notices_keys_that_others_can_read(tmp_path, text, mode, exposed):
+    path = tmp_path / "jarvis.toml"
+    path.write_text(text)
+    path.chmod(mode)
+    assert keys_exposed(path) is exposed
+
+
+def test_the_advice_is_no_failure_and_hides_the_key(tmp_path, monkeypatch, capsys):
+    async def fine(*_):
+        return []
+    monkeypatch.setattr(OpenAIStyle, "check", fine)
+    monkeypatch.setattr(main, "probe", fine)
+    monkeypatch.setattr(main.stt, "create", lambda *_: SimpleNamespace(load=lambda: None, label="ears"))
+    monkeypatch.setattr(main, "create_speaker", lambda _: SimpleNamespace(load=lambda: None, backend="off"))
+    path = tmp_path / "my settings.toml"
+    path.write_text('provider = "groq"\nmodel = "m"\napi_key = "k3y"')
+    path.chmod(0o644)
+    assert main.doctor(load(path, {}), str(path)) == 0
+    out = capsys.readouterr().out
+    assert f"chmod 600 '{path}'" in out and "k3y" not in out
+    path.chmod(0o600)
+    assert main.doctor(load(path, {}), str(path)) == 0 and "chmod" not in capsys.readouterr().out
+    # A key from the environment is not in the file.
+    path.write_text('provider = "groq"\nmodel = "m"')
+    path.chmod(0o644)
+    assert main.doctor(load(path, {"JARVIS_API_KEY": "k3y"}), str(path)) == 0 and "chmod" not in capsys.readouterr().out
