@@ -1,7 +1,10 @@
 # Copy to jarvis.toml and edit. Every key can also be set as an environment
 # variable: JARVIS_MODEL, JARVIS_STT_MODEL, JARVIS_PORT, ...
 
-model = "qwen3:8b"                       # any Ollama model with tool support
+provider = "ollama"                      # ollama (local) | anthropic | openai | gemini | groq | openrouter
+model = "qwen3:8b"                       # any Ollama model with tool support, or a model name from that service
+# api_key = ""                           # for a service; or set JARVIS_API_KEY. Keep this file to yourself
+# api_url = ""                           # with provider = "openai": LM Studio, llama.cpp, vLLM or another service
 ollama_url = "http://127.0.0.1:11434"
 think = false                            # true = smarter but much slower replies
 num_ctx = 16384
@@ -23,7 +26,7 @@ awake_seconds = 20                       # follow-up window without the wake wor
 barge_in = true                          # talk over Jarvis to interrupt it; false = only with "Jarvis, ..."
 smart_turn = true                        # hear whether a sentence is finished; false = a fixed pause
 
-vision_model = "auto"                    # an installed local model that can see, e.g. "qwen3.5"; "off" to disable
+vision_model = "auto"                    # an installed local model that can see, e.g. "qwen3.5"; "provider" = send screenshots to the service; "off"
 city = ""                                # your city, for the weather in the daily briefing
 search = "browser"                       # browser (only opens Google) | searxng | tavily | brave: Jarvis answers from the web
 searxng_url = "http://127.0.0.1:8888"
@@ -36,7 +39,7 @@ allow_commands = true                    # false = Jarvis can never run shell co
 host = "127.0.0.1"
 port = 8765
 
-# Tools from MCP servers; see the README. Needs: pip install 'jarvis-local[mcp]'
+# Tools from MCP servers; see docs/guide.md. Needs: pip install 'jarvis-local[mcp]'
 # [mcp.home]
 # url = "http://homeassistant.local:8123/api/mcp"   # or: command = ["npx", "-y", "some-server@1.2.3"]
 # headers = {Authorization = "Bearer ..."}          # or, with command: env = {TOKEN = "..."}

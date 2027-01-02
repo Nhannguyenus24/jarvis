@@ -18,6 +18,8 @@ class LLMError(RuntimeError):
 
 
 class Ollama:
+    careful = True  # small models sometimes claim an action they never took; see Agent.respond
+
     def __init__(self, url: str, model: str, think: bool, num_ctx: int):
         self.url, self.model, self.think, self.num_ctx = url.rstrip("/"), model, think, num_ctx
         # A local model may need a while to load before the first token.
@@ -59,6 +61,8 @@ class Ollama:
                     {"role": "system", "content": SEE},
                     {"role": "user", "content": question, "images": [base64.b64encode(image).decode()]},
                 ]})
+        except httpx.ConnectError as e:
+            raise LLMError("Looking at the screen needs Ollama running on this computer, with a model that can see") from e
         except httpx.HTTPError as e:
             raise LLMError(f"Ollama connection failed: {type(e).__name__}") from e
         if r.status_code != 200:

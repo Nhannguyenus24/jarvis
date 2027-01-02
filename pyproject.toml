@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jarvis-local"
 version = "0.5.0"
-description = "Local, open-source voice assistant in the spirit of Iron Man's J.A.R.V.I.S., powered by Qwen 8B and Whisper"
+description = "Open-source, local-first voice assistant in the spirit of Iron Man's J.A.R.V.I.S. Runs Qwen and Whisper on your computer, or uses your own API key"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "mcp>=2.4,<3"]
+dev = ["pytest>=8", "mcp>=2.4,<3", "anthropic>=2.25,<3"]
 # Better English: Parakeet recognition (Apple Silicon) and the Kokoro voice.
 # Kokoro uses phonemizer and eSpeak NG, which are GPL-licensed, hence opt-in.
 english = [
@@ -29,6 +29,13 @@ english = [
 ]
 # Tools from MCP servers.
 mcp = ["mcp>=2.4,<3"]
+# Claude as the language model. Other services need nothing extra.
+claude = ["anthropic>=2.25,<3"]
+
+[project.urls]
+Homepage = "https://github.com/Nhannguyenus24/jarvis"
+Documentation = "https://github.com/Nhannguyenus24/jarvis/blob/main/docs/guide.md"
+Issues = "https://github.com/Nhannguyenus24/jarvis/issues"
 
 [project.scripts]
 jarvis = "jarvis.__main__:main"

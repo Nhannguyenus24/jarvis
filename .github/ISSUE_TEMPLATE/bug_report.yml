@@ -1,19 +1,23 @@
-name: Bug report / Báo lỗi
-description: Something does not work
-labels: [bug]
+name: Bug report
+description: Something does not work as it should
+labels: [bug, needs triage]
 body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting this. English is preferred, and Vietnamese is fine too.
   - type: textarea
     attributes:
-      label: What happened? / Chuyện gì đã xảy ra?
+      label: What happened?
       description: What you said or did, what you expected, and what Jarvis did instead.
     validations: { required: true }
   - type: textarea
     attributes:
-      label: Output of `jarvis doctor` and any errors in the terminal
-      description: Remove personal information first. / Hãy xóa thông tin cá nhân trước khi dán.
+      label: Output of `jarvis doctor`, and any errors
+      description: Remove API keys and personal information first. This page is public.
       render: text
   - type: input
     attributes:
-      label: System
-      placeholder: macOS 27, M3, Chrome 159, qwen3:8b, whisper small
+      label: Your setup
+      description: System, browser or menu bar app, Jarvis version, and the model.
+      placeholder: macOS 27 on M3, menu bar app, Jarvis 0.6.0, qwen3:8b
     validations: { required: true }
